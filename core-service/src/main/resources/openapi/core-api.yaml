@@ -970,13 +970,26 @@ paths:
     post:
       operationId: setTechResult
       tags: [Stages]
-      summary: Результат проверки технической возможности (T05, T07)
+      summary: Результат проверки технической возможности (T05, T06, T07)
       description: |
-        Технический специалист вносит результат этапа `TECH_CHECK`. `AVAILABLE` — T07:
-        заявка в `CONTRACT_SIGNING`, создаётся одноимённый этап сразу на менеджера заявки.
-        `NONE` — T05: заявка `REJECTED`, причина из справочника `rejection_reason` для шага
-        ТВ, при `reasonCode = OTHER` комментарий обязателен, остальные этапы `CANCELLED`.
-        `WITH_CONSTRUCTION` до недели 3 — `409 ILLEGAL_TRANSITION` (T06 и стройка на неделе 3).
+        Технический специалист вносит результат этапа `TECH_CHECK`.
+
+        `NONE` — T05: заявка `REJECTED`, причина из справочника `rejection_reason`
+        для шага ТВ, при `reasonCode = OTHER` комментарий обязателен, остальные
+        этапы `CANCELLED`.
+
+        `AVAILABLE` — техническая возможность есть. `WITH_CONSTRUCTION` — возможность
+        есть, но требуется стройка; CAPEX и срок стройки обязательны в теле результата.
+
+        После результата:
+        - если вариантов несколько, клиент сначала выбирает вариант
+          (`OFFER_SELECTION` из docs/business/business-process.md, раздел 8);
+        - если в маршруте нет согласований — T07: заявка сразу в `CONTRACT_SIGNING`;
+        - если согласования есть — T06: заявка в `IN_APPROVAL`, этапы волны создаются
+          после ТВ и выбора варианта;
+        - `WITH_CONSTRUCTION` дополнительно создаёт маршрут строительства
+          (`CONSTRUCTION`) и необходимые согласования.
+
         Заявка в ответе не возвращается: актуальный статус — `GET /requests/{requestId}`.
       parameters:
         - $ref: '#/components/parameters/StageId'
@@ -1452,8 +1465,13 @@ paths:
         и продолжает **тот же** таймер с оставшегося времени; этап не пересоздаётся.
         Это правило действует независимо от того, изменил ли менеджер данные.
 
-        После завершения проверки ТВ T06 запускает согласования, а T07 переводит
-        заявку сразу к договору (`CONTRACT_SIGNING`).
+        После завершения проверки ТВ:
+        - если вариантов несколько, сначала выбор варианта клиентом;
+        - если в маршруте нет согласований — T07: заявка сразу в `CONTRACT_SIGNING`;
+        - если согласования есть — T06: `IN_APPROVAL`, этапы волны создаются после ТВ
+          и выбора варианта;
+        - `WITH_CONSTRUCTION` дополнительно создаёт маршрут строительства
+          (`CONSTRUCTION`) и необходимые согласования.
 
         Пересборка маршрута — отдельное действие. Она выполняется, только если
         изменились параметры, влияющие на маршрут, и затрагивает этапы согласований
@@ -1925,8 +1943,15 @@ paths:
         Менеджер фиксирует сумму и расшифровку затрат для отмены по инициативе клиента
         на уровне 2 (docs/business/business-process.md, 11.4). Сумма и позиции передаются
         строкой с двумя знаками. После подтверждения финансовым контролёром условия
-        отмены считаются готовыми (`CANCEL_TERMS_READY`). Для запросов оператора и для
-        уровня 1 затраты не выставляются — `409 ILLEGAL_TRANSITION`.
+        отмены считаются готовыми (`CANCEL_TERMS_READY`).
+
+        Пока запрос `OPEN`, вызов можно повторять — в том числе после подтверждения
+        финансовым контролёром и до `accept` клиента. Повторный вызов заменяет сумму
+        и расшифровку и **сбрасывает подтверждение**: `costConfirmedBy` очищается,
+        `termsReady = false`, после чего нужно повторное подтверждение
+        (`POST .../confirm-costs`) и только затем клиент может принять условия.
+        Для запросов оператора, для уровня 1 и для уже закрытого запроса затраты
+        не выставляются — `409 ILLEGAL_TRANSITION`.
       parameters:
         - $ref: '#/components/parameters/CancellationId'
       requestBody:
@@ -1962,7 +1987,9 @@ paths:
       description: |
         Финансовый контролёр подтверждает сумму (`confirmed = true`) или возвращает её
         менеджеру с комментарием (`confirmed = false`; комментарий обязателен). До
-        подтверждения клиент не может принять условия отмены.
+        подтверждения клиент не может принять условия отмены. Подтверждение действует
+        до следующего вызова `POST .../costs`: пересчёт суммы снова требует
+        подтверждения.
       parameters:
         - $ref: '#/components/parameters/CancellationId'
       requestBody:
@@ -2159,10 +2186,10 @@ paths:
       summary: Справочник причин и типов
       description: |
         Активные значения справочника `name`. `rejection-reasons` можно сузить по шагу
-        `stageType` (тип этапа ТВ или согласования): интерфейс показывает причины своего
-        шага и всегда добавляет `OTHER` (docs/system/api-contract.md, 6.11;
-        docs/business/business-process.md, 11.6). Неизвестный справочник —
-        `404 NOT_FOUND`.
+        `stageType` (тип этапа ТВ или согласования): ядро возвращает причины этого шага
+        и всегда включает `OTHER` в ответ, даже если после фильтра других причин нет
+        (docs/system/api-contract.md, 6.11; docs/business/business-process.md, 10.2).
+        Неизвестный справочник — `404 NOT_FOUND`.
       parameters:
         - name: name
           in: path
@@ -2235,6 +2262,7 @@ paths:
             type: array
             items:
               type: string
+              enum: [SMB, LARGE, STRATEGIC]
         - $ref: '#/components/parameters/Page'
         - $ref: '#/components/parameters/Size'
         - $ref: '#/components/parameters/Sort'
@@ -3141,12 +3169,11 @@ components:
           description: Календарные дни стройки
         reasonCode:
           type: string
+          minLength: 1
           description: |
-            Код из справочника `rejection_reason` для шага ТВ. На неделе 2 в справочнике
-            есть только `OTHER` (списки причин по шагам готовит бизнес-аналитик), поэтому
-            интерфейс фиксирует этот код у себя, а комментарий при `OTHER` обязателен.
-            Общий справочник `GET /dictionaries/{name}` (docs/system/api-contract.md, 6.11)
-            появится вместе со списками причин отдельным изменением контракта на неделе 3.
+            Код из справочника `rejection_reason` для шага ТВ; список отдаёт
+            `GET /internal/v1/dictionaries/rejection-reasons?stageType=TECH_CHECK`.
+            При `reasonCode = OTHER` комментарий обязателен.
         comment:
           type: string
           maxLength: 4000
@@ -3797,7 +3824,7 @@ components:
       enum: [CLIENT, OPERATOR]
     CancellationMethod:
       type: string
-      description: Способ отмены (docs/system/business-process.md, 11.3).
+      description: Способ отмены (docs/business/business-process.md, 11.3).
       enum: [UNILATERAL, AGREEMENT]
     CancellationStatus:
       type: string
@@ -3947,7 +3974,9 @@ components:
         costConfirmedBy:
           type: string
           format: uuid
-          description: Финансовый контролёр, подтвердивший сумму
+          description: |
+            Финансовый контролёр, подтвердивший сумму; очищается при повторном
+            вызове `POST .../costs` до нового подтверждения
         approvedBy:
           type: string
           format: uuid
@@ -3963,7 +3992,9 @@ components:
           format: date-time
         termsReady:
           type: boolean
-          description: Условия отмены готовы к принятию клиентом
+          description: |
+            Условия отмены готовы к принятию клиентом; сбрасывается при повторном
+            вызове `POST .../costs` до нового подтверждения суммы
         version:
           type: integer
           format: int64
@@ -4059,6 +4090,7 @@ components:
           description: 'Сегменты; повторяющийся параметр. Допустимые значения: `SMB`, `LARGE`, `STRATEGIC`'
           items:
             type: string
+            enum: [SMB, LARGE, STRATEGIC]
         closedFrom:
           type: string
           format: date

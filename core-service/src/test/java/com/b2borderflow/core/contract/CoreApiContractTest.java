@@ -263,7 +263,11 @@ class CoreApiContractTest {
         Map<String, Object> segment = parameter("/internal/v1/archive/requests", "get", "segment");
         Map<String, Object> segmentSchema = asMap(segment.get("schema"), "archive.segment.schema");
         assertEquals("array", segmentSchema.get("type"));
-        assertEquals("string", asMap(segmentSchema.get("items"), "archive.segment.items").get("type"));
+        Map<String, Object> segmentItems = asMap(segmentSchema.get("items"), "archive.segment.items");
+        assertEquals("string", segmentItems.get("type"));
+        assertEquals(List.of("SMB", "LARGE", "STRATEGIC"),
+                asList(segmentItems.get("enum"), "archive.segment.items.enum"),
+                "Допустимые сегменты должны быть перечислением, а не только текстом");
         String segmentDescription = String.valueOf(segment.get("description"));
         assertTrue(segmentDescription.contains("SMB")
                         && segmentDescription.contains("LARGE")
@@ -272,8 +276,13 @@ class CoreApiContractTest {
 
         assertEquals("array", asMap(properties("ExportFilters").get("status"),
                 "ExportFilters.status").get("type"));
-        assertEquals("array", asMap(properties("ExportFilters").get("segment"),
-                "ExportFilters.segment").get("type"));
+        Map<String, Object> exportSegment = asMap(properties("ExportFilters").get("segment"),
+                "ExportFilters.segment");
+        assertEquals("array", exportSegment.get("type"));
+        assertEquals(List.of("SMB", "LARGE", "STRATEGIC"),
+                asList(asMap(exportSegment.get("items"), "ExportFilters.segment.items").get("enum"),
+                        "ExportFilters.segment.items.enum"),
+                "ExportFilters.segment должен повторять enum архива");
     }
 
     @Test
@@ -287,6 +296,61 @@ class CoreApiContractTest {
         Map<String, Object> size = asMap(parameter("/internal/v1/archive/requests", "get", "size").get("schema"),
                 "archive.size.schema");
         assertEquals(100, ((Number) size.get("maximum")).intValue());
+    }
+
+    @Test
+    void techResultDocumentsT06AndT07WithoutLegacyRestriction() {
+        Map<String, Object> operation = operation("/internal/v1/stages/{stageId}/tech-result", "post");
+        String summary = String.valueOf(operation.get("summary"));
+        assertTrue(summary.contains("T06"), "T06 должен быть в summary tech-result");
+        String description = String.valueOf(operation.get("description"));
+        assertFalse(description.contains("409 ILLEGAL_TRANSITION"),
+                "WITH_CONSTRUCTION теперь принимается, старой подсказки про 409 быть не должно");
+        assertTrue(description.contains("WITH_CONSTRUCTION"));
+        assertTrue(description.contains("CONSTRUCTION"), "Должен быть описан маршрут стройки");
+        assertTrue(description.contains("вариант"), "Должен быть описан выбор варианта");
+    }
+
+    @Test
+    void dictionaryDescriptionPointsToRejectionRules() {
+        String description = String.valueOf(operation("/internal/v1/dictionaries/{name}", "get")
+                .get("description"));
+        assertTrue(description.contains("10.2"), "Ссылка на причины отклонения — business-process, 10.2");
+        assertFalse(description.contains("11.6"), "11.6 — это раздел отмены, а не причины отклонения");
+        assertTrue(description.contains("OTHER") && description.contains("включает"),
+                "OTHER должен приходить в ответе справочника, а не добавляться интерфейсом");
+    }
+
+    @Test
+    void cancellationCostsCanBeRecalculatedBeforeAccept() {
+        String description = String.valueOf(operation(
+                "/internal/v1/cancellation-requests/{cancellationId}/costs", "post")
+                .get("description"));
+        assertTrue(description.contains("повторять"), "Повторный вызов /costs должен быть разрешён");
+        assertTrue(description.contains("сбрасывает подтверждение"),
+                "Повторный /costs должен сбрасывать подтверждение финансового контролёра");
+        assertTrue(description.contains("OPEN"), "Повторный вызов ограничен открытым запросом");
+    }
+
+    @Test
+    void resubmitDocumentsT06AndT07Conditions() {
+        String description = String.valueOf(operation("/internal/v1/requests/{requestId}/resubmit", "post")
+                .get("description")).replaceAll("\\s+", " ");
+        assertTrue(description.contains("нет согласований") && description.contains("CONTRACT_SIGNING"),
+                "T07 должен быть привязан к отсутствию согласований");
+        assertTrue(description.contains("согласования есть") && description.contains("IN_APPROVAL"),
+                "T06 должен быть привязан к наличию согласований");
+        assertTrue(description.contains("вариантов несколько") && description.contains("выбор варианта"),
+                "Выбор варианта должен предшествовать согласованиям");
+        assertTrue(description.contains("WITH_CONSTRUCTION") && description.contains("CONSTRUCTION"),
+                "Стройка должна добавлять маршрут строительства");
+    }
+
+    @Test
+    void cancellationMethodLinksToBusinessDocs() {
+        String description = String.valueOf(schema("CancellationMethod").get("description"));
+        assertTrue(description.contains("docs/business/business-process.md"),
+                "Способ отмены описан в бизнес-процессе, а не в docs/system");
     }
 
     @Test
