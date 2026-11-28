@@ -1,5 +1,6 @@
 import json
 from json import loads
+from urllib.parse import parse_qsl
 
 import httpx
 import pytest
@@ -392,3 +393,33 @@ async def test_csv_export_rejects_request_id():
         app.dependency_overrides.clear()
 
     assert response.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_archive_repeated_filters_are_forwarded_to_core():
+    captured: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(request)
+        return httpx.Response(200, json={"content": []})
+
+    async def override() -> CoreClient:
+        return CoreClient(
+            Settings(core_url="http://core.test", internal_token="test-token"),
+            transport=httpx.MockTransport(handler),
+        )
+
+    app.dependency_overrides[get_core_client] = override
+    try:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as api:
+            response = await api.get("/api/v1/archive/requests?status=CLOSED&status=REJECTED&segment=SMB&segment=LARGE")
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 200
+    assert len(captured) == 1
+    assert captured[0].url.path == "/internal/v1/archive/requests"
+    assert sorted(parse_qsl(captured[0].url.query.decode())) == sorted(
+        [("status", "CLOSED"), ("status", "REJECTED"), ("segment", "SMB"), ("segment", "LARGE")]
+    )
