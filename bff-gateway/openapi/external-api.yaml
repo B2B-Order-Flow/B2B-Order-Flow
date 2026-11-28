@@ -441,20 +441,10 @@ paths:
       operationId: listArchivedRequests
       security: [{bearerAuth: []}]
       parameters:
-        - name: status
-          in: query
-          required: false
-          style: form
-          explode: true
-          schema: {type: array, items: {type: string}}
+        - {name: status, in: query, required: false, schema: {type: string}}
         - {name: closedFrom, in: query, required: false, schema: {type: string, format: date}}
         - {name: closedTo, in: query, required: false, schema: {type: string, format: date}}
-        - name: segment
-          in: query
-          required: false
-          style: form
-          explode: true
-          schema: {type: array, items: {type: string, enum: [SMB, LARGE, STRATEGIC]}}
+        - {name: segment, in: query, required: false, schema: {type: string}}
         - { $ref: '#/components/parameters/Page'}
         - { $ref: '#/components/parameters/Size'}
         - { $ref: '#/components/parameters/Sort'}
