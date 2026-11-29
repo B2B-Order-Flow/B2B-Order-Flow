@@ -471,6 +471,9 @@ public class StageService {
             request.setConstructionDays(construction.days());
         }
         RoutePlan finalRoute = finalRoute(request);
+        // T06 фиксирует окончательный маршрут: вторая волна должна читать его снимок,
+        // а не пересчитывать пороги из routing_config (routing-rules.md, 4 и 6.1).
+        request.setRouteSnapshot(finalRoute.toSnapshot());
         boolean approvals = finalRoute.requiresApprovals();
 
         String previousStatus = request.getStatus().name();
@@ -568,7 +571,7 @@ public class StageService {
             return;
         }
 
-        RoutePlan route = finalRoute(request);
+        RoutePlan route = fixedRoute(request);
         boolean managementExists = approvals.stream()
                 .anyMatch(stage -> stage.getType() == RequestStageType.MGMT_APPROVAL);
         if (route.requires(ApprovalType.MANAGEMENT) && !managementExists) {
@@ -578,6 +581,20 @@ public class StageService {
         if (approvals.stream().allMatch(stage -> stage.getStatus() == RequestStageStatus.DONE)) {
             completeApprovals(request, now);
         }
+    }
+
+    /**
+     * Маршрут, зафиксированный на T06. {@code routing_config} читается только при
+     * построении/пересборке маршрута; смена порога между волнами не должна ни
+     * добавлять, ни убирать уже запланированное управленческое согласование
+     * (routing-rules.md, 4 и 6.1). Для старых заявок без снимка — пересчёт.
+     */
+    private RoutePlan fixedRoute(Request request) {
+        Map<String, Object> snapshot = request.getRouteSnapshot();
+        if (snapshot == null || snapshot.isEmpty()) {
+            return finalRoute(request);
+        }
+        return RoutePlan.fromSnapshot(snapshot);
     }
 
     /** T11: все согласования маршрута решены — этап подписания договора. */
