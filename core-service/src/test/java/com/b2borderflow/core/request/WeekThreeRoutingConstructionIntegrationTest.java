@@ -9,6 +9,7 @@ import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 
@@ -116,6 +117,70 @@ class WeekThreeRoutingConstructionIntegrationTest extends WeekTwoApiSupport {
 
         finishApproval(flow.requestId(), RequestStageType.MGMT_APPROVAL);
         assertThat(card(flow).body().get("status")).isEqualTo("CONTRACT_SIGNING");
+    }
+
+    @Test
+    void managementApprovalStaysPlannedWhenCapexThresholdChangesBetweenWaves() {
+        Flow flow = bootstrapWithManager("SMB");
+        UUID techStageId = techCheckStage(flow);
+        long stageVersion = claimStage(techStageId, flow.techToken());
+
+        ApiResponse result = post("/internal/v1/stages/" + techStageId + "/tech-result",
+                flow.techToken(), Role.TECH_SPECIALIST,
+                Map.of("result", "WITH_CONSTRUCTION", "capex", "800000.00",
+                        "constructionDays", 10, "version", stageVersion));
+        assertStatus(result, 200);
+
+        ApiResponse card = card(flow);
+        assertThat(card.body().get("status")).isEqualTo("IN_APPROVAL");
+        assertThat(stages(card))
+                .extracting(stage -> stage.get("type"))
+                .doesNotContain("MGMT_APPROVAL");
+
+        // Порог поднят после T06: управленческое уже запланировано и не исчезает.
+        setCapexManagementThreshold("1000000");
+        finishApproval(flow.requestId(), RequestStageType.FINANCE_APPROVAL);
+        finishApproval(flow.requestId(), RequestStageType.PROCUREMENT_APPROVAL);
+
+        ApiResponse afterProfiles = card(flow);
+        assertThat(afterProfiles.body().get("status")).isEqualTo("IN_APPROVAL");
+        Map<String, Object> management = stageOfType(afterProfiles, "MGMT_APPROVAL");
+        assertThat(management.get("status")).isEqualTo("QUEUED");
+        assertThat(management.get("requiredByRules"))
+                .isEqualTo(List.of(RoutingRule.R08.code()));
+
+        finishApproval(flow.requestId(), RequestStageType.MGMT_APPROVAL);
+        assertThat(card(flow).body().get("status")).isEqualTo("CONTRACT_SIGNING");
+    }
+
+    @Test
+    void managementApprovalIsNotAddedWhenCapexThresholdChangesBetweenWaves() {
+        Flow flow = bootstrapWithManager("SMB");
+        UUID techStageId = techCheckStage(flow);
+        long stageVersion = claimStage(techStageId, flow.techToken());
+
+        ApiResponse result = post("/internal/v1/stages/" + techStageId + "/tech-result",
+                flow.techToken(), Role.TECH_SPECIALIST,
+                Map.of("result", "WITH_CONSTRUCTION", "capex", "300000.00",
+                        "constructionDays", 10, "version", stageVersion));
+        assertStatus(result, 200);
+
+        ApiResponse card = card(flow);
+        assertThat(card.body().get("status")).isEqualTo("IN_APPROVAL");
+        assertThat(stages(card))
+                .extracting(stage -> stage.get("type"))
+                .doesNotContain("MGMT_APPROVAL");
+
+        // Порог снижен после T06: в зафиксированном маршруте управленческого нет.
+        setCapexManagementThreshold("100000");
+        finishApproval(flow.requestId(), RequestStageType.FINANCE_APPROVAL);
+        finishApproval(flow.requestId(), RequestStageType.PROCUREMENT_APPROVAL);
+
+        ApiResponse afterProfiles = card(flow);
+        assertThat(afterProfiles.body().get("status")).isEqualTo("CONTRACT_SIGNING");
+        assertThat(stages(afterProfiles))
+                .extracting(stage -> stage.get("type"))
+                .doesNotContain("MGMT_APPROVAL");
     }
 
     @Test
@@ -244,6 +309,16 @@ class WeekThreeRoutingConstructionIntegrationTest extends WeekTwoApiSupport {
     }
 
     // --- помощники ---
+
+    @AfterEach
+    void restoreRoutingThresholds() {
+        setCapexManagementThreshold("500000");
+    }
+
+    private void setCapexManagementThreshold(String value) {
+        jdbc.update("update routing_config set config_value = ?::jsonb where config_key = ?",
+                value, "capex_mgmt_threshold_rub");
+    }
 
     private void assertValidationFailed(Flow flow, UUID stageId, Map<String, Object> body,
                                         String field) {
