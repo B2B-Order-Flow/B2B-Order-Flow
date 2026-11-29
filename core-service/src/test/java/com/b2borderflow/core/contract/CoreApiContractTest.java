@@ -308,7 +308,10 @@ class CoreApiContractTest {
                 "WITH_CONSTRUCTION теперь принимается, старой подсказки про 409 быть не должно");
         assertTrue(description.contains("WITH_CONSTRUCTION"));
         assertTrue(description.contains("CONSTRUCTION"), "Должен быть описан маршрут стройки");
-        assertTrue(description.contains("вариант"), "Должен быть описан выбор варианта");
+        assertTrue(description.contains("T13"), "Этап CONSTRUCTION создаётся после заключения договора");
+        assertTrue(description.contains("одном варианте"), "Сценарий одного варианта должен быть описан");
+        assertFalse(description.contains("OFFER_SELECTION"),
+                "Выбор из нескольких вариантов относится к П2, не к контракту недели 3");
     }
 
     @Test
@@ -336,14 +339,17 @@ class CoreApiContractTest {
     void resubmitDocumentsT06AndT07Conditions() {
         String description = String.valueOf(operation("/internal/v1/requests/{requestId}/resubmit", "post")
                 .get("description")).replaceAll("\\s+", " ");
-        assertTrue(description.contains("нет согласований") && description.contains("CONTRACT_SIGNING"),
+        assertTrue(description.contains("согласований нет") && description.contains("CONTRACT_SIGNING"),
                 "T07 должен быть привязан к отсутствию согласований");
         assertTrue(description.contains("согласования есть") && description.contains("IN_APPROVAL"),
                 "T06 должен быть привязан к наличию согласований");
-        assertTrue(description.contains("вариантов несколько") && description.contains("выбор варианта"),
-                "Выбор варианта должен предшествовать согласованиям");
+        assertTrue(description.contains("одном варианте"), "Сценарий одного варианта должен быть описан");
+        assertFalse(description.contains("OFFER_SELECTION"),
+                "Выбор из нескольких вариантов относится к П2, не к T10");
         assertTrue(description.contains("WITH_CONSTRUCTION") && description.contains("CONSTRUCTION"),
                 "Стройка должна добавлять маршрут строительства");
+        assertTrue(description.contains("T13"),
+                "Этап CONSTRUCTION создаётся после заключения договора, а не на T06/T07");
     }
 
     @Test
