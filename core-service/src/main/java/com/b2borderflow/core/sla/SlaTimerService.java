@@ -2,8 +2,10 @@ package com.b2borderflow.core.sla;
 
 import com.b2borderflow.core.config.SlaProperties;
 import com.b2borderflow.core.request.Request;
+import com.b2borderflow.core.request.RequestRepository;
 import com.b2borderflow.core.request.RequestStage;
 import com.b2borderflow.core.request.RequestStageRepository;
+import com.b2borderflow.core.request.RequestStageType;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.OffsetDateTime;
@@ -37,6 +39,7 @@ public class SlaTimerService {
     private final SlaPauseRepository pauseRepository;
     private final SlaNormRepository normRepository;
     private final RequestStageRepository stageRepository;
+    private final RequestRepository requestRepository;
     private final SlaCalendarFactory calendarFactory;
     private final SlaProperties properties;
     private final Clock clock;
@@ -45,6 +48,7 @@ public class SlaTimerService {
                            SlaPauseRepository pauseRepository,
                            SlaNormRepository normRepository,
                            RequestStageRepository stageRepository,
+                           RequestRepository requestRepository,
                            SlaCalendarFactory calendarFactory,
                            SlaProperties properties,
                            Clock clock) {
@@ -52,6 +56,7 @@ public class SlaTimerService {
         this.pauseRepository = pauseRepository;
         this.normRepository = normRepository;
         this.stageRepository = stageRepository;
+        this.requestRepository = requestRepository;
         this.calendarFactory = calendarFactory;
         this.properties = properties;
         this.clock = clock;
@@ -60,7 +65,7 @@ public class SlaTimerService {
     /** Стартует SLA этапа: с {@code QUEUED}, для CONTRACT_SIGNING/CLOSING — с создания. */
     @Transactional
     public SlaTimer startStageTimer(Request request, RequestStage stage) {
-        SlaNorm norm = stageNorm(stage.getType());
+        SlaNorm norm = stageNorm(stage.getType(), request);
         return startTimer(request.getId(), stage.getId(), SlaTimerKind.STAGE_SLA, norm);
     }
 
@@ -288,20 +293,50 @@ public class SlaTimerService {
     }
 
     private SlaNorm normFor(SlaTimer timer) {
-        return timer.getStageId() == null
-                ? controlNorm(timer.getKind())
-                : stageNorm(stageRepository.findById(timer.getStageId())
-                        .map(RequestStage::getType)
-                        .orElse(null));
+        if (timer.getStageId() == null) {
+            return controlNorm(timer.getKind());
+        }
+        RequestStage stage = stageRepository.findById(timer.getStageId()).orElse(null);
+        Request request = stage == null
+                ? null
+                : requestRepository.findByIdAndDeletedAtIsNull(stage.getRequestId()).orElse(null);
+        return stageNorm(stage == null ? null : stage.getType(), request);
     }
 
-    private SlaNorm stageNorm(com.b2borderflow.core.request.RequestStageType stageType) {
-        return normRepository.findByProfileAndKindAndStageType(
+    private SlaNorm stageNorm(RequestStageType stageType, Request request) {
+        SlaNorm stored = normRepository.findByProfileAndKindAndStageType(
                         properties.getProfile(), SlaTimerKind.STAGE_SLA, stageType)
                 .or(() -> normRepository.findByProfileAndKindAndStageTypeIsNull(
                         properties.getProfile(), SlaTimerKind.STAGE_SLA))
                 .orElseThrow(() -> new IllegalStateException(
                         "Нет норматива SLA для этапа " + stageType + " в профиле " + properties.getProfile()));
+        if (stageType == RequestStageType.CONSTRUCTION
+                && request != null
+                && request.getConstructionDays() != null
+                && properties.getProfile() != SlaProfile.DEMO) {
+            return constructionNorm(stored, request.getConstructionDays());
+        }
+        return stored;
+    }
+
+    /**
+     * Норматив стройки берётся из результата ТВ: {@code construction_days}
+     * календарных дней (sla.md, 4). В профиле DEMO остаётся фиксированный
+     * норматив справочника, чтобы демонстрация не зависела от срока в заявке.
+     */
+    private static SlaNorm constructionNorm(SlaNorm stored, int constructionDays) {
+        long minutes = (long) constructionDays * 24L * 60L;
+        if (minutes > Integer.MAX_VALUE) {
+            throw new IllegalArgumentException("Срок стройки слишком велик: " + constructionDays);
+        }
+        SlaNorm norm = new SlaNorm();
+        norm.setProfile(stored.getProfile());
+        norm.setKind(SlaTimerKind.STAGE_SLA);
+        norm.setStageType(RequestStageType.CONSTRUCTION);
+        norm.setNormMinutes((int) minutes);
+        norm.setWarnBeforeMinutes(Math.max(1, (int) (minutes / 4)));
+        norm.setCalendarKind(SlaCalendarKind.CALENDAR);
+        return norm;
     }
 
     private SlaNorm controlNorm(SlaTimerKind kind) {

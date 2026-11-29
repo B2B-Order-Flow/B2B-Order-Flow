@@ -169,22 +169,6 @@ class WeekTwoWorkflowIntegrationTest extends AbstractIntegrationTest {
     }
 
     @Test
-    void withConstructionIsRejectedUntilWeekThree() {
-        Bootstrap flow = bootstrapWithManager("SMB");
-        UUID stageId = techCheckStage(flow);
-        String techToken = login("tech.specialist");
-        long stageVersion = claim(stageId, techToken);
-
-        ApiResponse result = post("/internal/v1/stages/" + stageId + "/tech-result",
-                techToken, Role.TECH_SPECIALIST,
-                Map.of("result", "WITH_CONSTRUCTION", "capex", "300000.00",
-                        "constructionDays", 10, "version", stageVersion));
-
-        assertThat(result.status()).isEqualTo(409);
-        assertThat(result.body().get("code")).isEqualTo("ILLEGAL_TRANSITION");
-    }
-
-    @Test
     void stageQueueEnforcesRoleAndCoordinatorCanAssign() {
         Bootstrap flow = bootstrapWithManager("SMB");
         UUID stageId = techCheckStage(flow);
