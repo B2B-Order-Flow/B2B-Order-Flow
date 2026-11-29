@@ -299,11 +299,12 @@ class CoreApiContractTest {
     }
 
     @Test
-    void techResultDocumentsT06AndT07WithoutLegacyRestriction() {
+    void techResultDocumentsT06T07AndT15b() {
         Map<String, Object> operation = operation("/internal/v1/stages/{stageId}/tech-result", "post");
         String summary = String.valueOf(operation.get("summary"));
         assertTrue(summary.contains("T06"), "T06 должен быть в summary tech-result");
-        String description = String.valueOf(operation.get("description"));
+        assertTrue(summary.contains("T15b"), "T15b должен быть в summary tech-result");
+        String description = String.valueOf(operation.get("description")).replaceAll("\\s+", " ");
         assertFalse(description.contains("409 ILLEGAL_TRANSITION"),
                 "WITH_CONSTRUCTION теперь принимается, старой подсказки про 409 быть не должно");
         assertTrue(description.contains("WITH_CONSTRUCTION"));
@@ -312,6 +313,12 @@ class CoreApiContractTest {
         assertTrue(description.contains("одном варианте"), "Сценарий одного варианта должен быть описан");
         assertFalse(description.contains("OFFER_SELECTION"),
                 "Выбор из нескольких вариантов относится к П2, не к контракту недели 3");
+        assertTrue(description.contains("RECHECK_TECH"), "Должен быть описан этап повторной ТВ");
+        assertTrue(description.contains("IN_EXECUTION"), "T15b без изменений возвращает в IN_EXECUTION");
+        assertTrue(description.contains("пересобирается"), "T15b с изменениями пересобирает маршрут");
+        assertTrue(description.contains("T20"), "При NONE отмена идёт по T20");
+        assertTrue(description.contains("Уровень обязательств"),
+                "T15b сохраняет уровень обязательств");
     }
 
     @Test

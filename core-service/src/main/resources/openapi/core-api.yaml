@@ -970,9 +970,9 @@ paths:
     post:
       operationId: setTechResult
       tags: [Stages]
-      summary: Результат проверки технической возможности (T05, T06, T07)
+      summary: Результат проверки технической возможности (T05, T06, T07, T15b)
       description: |
-        Технический специалист вносит результат этапа `TECH_CHECK`.
+        Технический специалист вносит результат этапа `TECH_CHECK` или `RECHECK_TECH`.
 
         `NONE` — T05: заявка `REJECTED`, причина из справочника `rejection_reason`
         для шага ТВ, при `reasonCode = OTHER` комментарий обязателен, остальные
@@ -993,6 +993,18 @@ paths:
         `WITH_CONSTRUCTION` добавляет в маршрут строительство и связанные с ним
         согласования, но сам этап `CONSTRUCTION` создаётся после заключения договора
         по T13, а не на T06/T07.
+
+        **Повторная ТВ (T15b).** На этапе `RECHECK_TECH` операция принимает результат
+        повторной проверки:
+        - `AVAILABLE` и условия не изменились — заявка возвращается в `IN_EXECUTION`,
+          этап `RECHECK_TECH` завершается;
+        - `AVAILABLE` или `WITH_CONSTRUCTION`, но условия изменились (стройка, CAPEX,
+          скорость и т.п.) — маршрут пересобирается: `routeVersion` увеличивается,
+          согласования и подписание договора проходятся заново;
+        - `NONE` — заявка остаётся в `TECH_CHECK` до запроса на отмену по T20;
+          отклонения T05 в этом случае нет.
+
+        Уровень обязательств при любом исходе T15b сохраняется.
 
         Заявка в ответе не возвращается: актуальный статус — `GET /requests/{requestId}`.
       parameters:
@@ -3157,7 +3169,8 @@ components:
     TechResultPayload:
       type: object
       description: |
-        Тело результата ТВ (docs/system/api-contract.md, 6.13 и 10.8). Обязательность полей
+        Тело результата ТВ T05/T06/T07 и повторной ТВ T15b
+        (docs/system/api-contract.md, 6.13 и 10.8). Обязательность полей
         зависит от `result`: `capex` и `constructionDays` — при `WITH_CONSTRUCTION`,
         `reasonCode` — при `NONE`, `comment` — при `reasonCode = OTHER`.
       required: [result, version]
