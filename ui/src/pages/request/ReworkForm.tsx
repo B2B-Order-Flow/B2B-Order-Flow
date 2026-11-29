@@ -11,12 +11,14 @@ import { OptionCards } from '../../components/ui/OptionCards';
 import { Columns, Panel, PanelTitle } from '../../components/ui/Panel';
 import { todayIso } from '../../lib/format';
 import { isValidPhone } from '../../lib/requisites';
+import { loadReturns, mergeForm, type FieldConflict } from '../../lib/rework';
 import { contractTypeOf } from '../../lib/requestView';
 import { texts } from '../../texts/ru';
 import { normalizePercent } from './CommercialTermsForm';
 import { ClientRequestPanel, ExternalDataPanel } from './InfoPanels';
 import { actorLabel } from './labels';
 import { RequestOverview } from './RequestOverview';
+import { valueLabel } from './RevisionsPanel';
 import { useRequestAction } from './useRequestAction';
 import { useSession } from '../../session/SessionProvider';
 
@@ -60,16 +62,38 @@ function optionalValue(value: string, before: string): string | null | undefined
   return before.trim() ? null : undefined;
 }
 
-/** Проверки как в форме клиента (ui-requirements.md §6.7) и в коммерческих условиях (§7.3). */
-function validate(form: Form, saved: Form): { errors: Errors; payload?: Omit<UpdateRequestDataPayload, 'version'> } {
+/** Имя поля формы в ревизиях и подписях. */
+const FIELD: Record<keyof Form, string> = {
+  address: 'address',
+  desiredDate: 'desiredDate',
+  contactName: 'contactName',
+  contactPhone: 'contactPhone',
+  speed: 'speedMbps',
+  tariffType: 'tariffType',
+  discount: 'discountPercent',
+  contractType: 'contractType',
+};
+
+/**
+ * Проверки как в форме клиента (ui-requirements.md §6.7) и в коммерческих условиях (§7.3). Для повторной
+ * отправки (T10, api-contract.md §10.11) обязательны ещё дата и контакты; при сохранении их можно очистить.
+ */
+function validate(
+  form: Form,
+  saved: Form,
+  forSubmit: boolean,
+): { errors: Errors; payload?: Omit<UpdateRequestDataPayload, 'version'> } {
   const errors: Errors = {};
   if (!form.address.trim()) errors.address = texts.common.required;
   else if (form.address.trim().length > 500) errors.address = f.errors.tooLong(500);
   const speed = form.speed.trim();
   if (!speed) errors.speed = texts.common.required;
   else if (!/^\d+$/.test(speed) || Number(speed) < 1 || Number(speed) > 100_000) errors.speed = f.errors.speed;
-  if (form.desiredDate && form.desiredDate < todayIso()) errors.desiredDate = f.errors.date;
-  if (form.contactPhone.trim() && !isValidPhone(form.contactPhone.trim())) errors.contactPhone = f.errors.phone;
+  if (forSubmit && !form.desiredDate) errors.desiredDate = texts.common.required;
+  else if (form.desiredDate && form.desiredDate < todayIso()) errors.desiredDate = f.errors.date;
+  if (forSubmit && !form.contactName.trim()) errors.contactName = texts.common.required;
+  if (forSubmit && !form.contactPhone.trim()) errors.contactPhone = texts.common.required;
+  else if (form.contactPhone.trim() && !isValidPhone(form.contactPhone.trim())) errors.contactPhone = f.errors.phone;
   let discountPercent: string | undefined;
   if (form.tariffType === 'INDIVIDUAL') {
     const normalized = form.discount.trim() ? normalizePercent(form.discount) : null;
@@ -112,19 +136,26 @@ export function ReworkLayout({ request }: { request: RequestView }) {
   );
 }
 
-/** «Что исправить»: последний возврат на доработку из истории заявки — кто вернул и комментарий. */
+/** «Что исправить»: комментарии текущего возврата из истории — кто вернул и что написал. */
 function ReturnReason({ request }: { request: RequestView }) {
   const { user } = useSession();
-  const query = { page: 0, size: 20, sort: 'createdAt,desc' };
-  const history = useQuery({
-    queryKey: queryKeys.history(request.id, query),
-    queryFn: () => requestsApi.history(request.id, query),
+  const returns = useQuery({
+    queryKey: queryKeys.history(request.id, { returns: true }),
+    queryFn: () => loadReturns((query) => requestsApi.history(request.id, query)),
   });
-  const entry = history.data?.content.find((e) => e.toStatus === 'REWORK');
-  if (history.isPending) return null;
+  if (returns.isPending) return null;
+  const entries = returns.data ?? [];
   return (
     <Notice tone="warning" title={t.reasonTitle} testId="rework-reason">
-      {entry?.comment ? `${entry.comment} — ${actorLabel(entry, user)}` : t.reasonUnknown}
+      {returns.isError
+        ? t.reasonError
+        : entries.length === 0
+          ? t.reasonUnknown
+          : entries.map((entry) => (
+              <Box key={entry.id} data-testid="rework-reason-item">
+                {`${entry.comment} — ${actorLabel(entry, user)}`}
+              </Box>
+            ))}
     </Notice>
   );
 }
@@ -134,18 +165,36 @@ function ReworkForm({ request }: { request: RequestView }) {
   const [saved, setSaved] = useState<Form>(() => initialForm(request));
   const [errors, setErrors] = useState<Errors>({});
   const queryClient = useQueryClient();
+  const [conflicts, setConflicts] = useState<FieldConflict<Form>[]>([]);
+  const [baseVersion, setBaseVersion] = useState(request.version);
   const dirty = JSON.stringify(form) !== JSON.stringify(saved);
+  const resolve = (field: keyof Form) => setConflicts((prev) => prev.filter((item) => item.field !== field));
   const set =
     <K extends keyof Form>(key: K) =>
-    (value: Form[K]) =>
+    (value: Form[K]) => {
       setForm((prev) => ({ ...prev, [key]: value }));
+      resolve(key);
+    };
+
+  // Пришла новая версия заявки (после 409 карточка перечитывается): нетронутые поля обновляются, правки
+  // пользователя остаются, расхождения с обеих сторон показываются и блокируют отправку до выбора.
+  if (request.version !== baseVersion) {
+    const theirs = initialForm(request);
+    const merged = mergeForm(saved, form, theirs);
+    setBaseVersion(request.version);
+    setForm(merged.form);
+    setSaved(theirs);
+    setConflicts(merged.conflicts);
+  }
 
   const save = useRequestAction(
     request.id,
-    (payload: Omit<UpdateRequestDataPayload, 'version'>) =>
-      requestsApi.updateData(request.id, { ...payload, version: request.version }),
+    async ({ payload, snapshot }: { payload: Omit<UpdateRequestDataPayload, 'version'>; snapshot: Form }) => {
+      const updated = await requestsApi.updateData(request.id, { ...payload, version: request.version });
+      setSaved(snapshot);
+      return updated;
+    },
     t.saved,
-    { onSuccess: () => setSaved(form) },
   );
   // Повторная отправка сначала сохраняет несохранённые изменения, затем отправляет (как форма клиента, §6.7).
   // Успешное сохранение фиксируется сразу: если resubmit упадёт, повторный клик не сохранит ещё раз
@@ -156,8 +205,8 @@ function ReworkForm({ request }: { request: RequestView }) {
       let version = request.version;
       if (payload) {
         const updated = await requestsApi.updateData(request.id, { ...payload, version });
-        queryClient.setQueryData(queryKeys.request(request.id), updated);
         setSaved(snapshot);
+        queryClient.setQueryData(queryKeys.request(request.id), updated);
         version = updated.version;
       }
       return requestsApi.resubmit(request.id, version);
@@ -166,25 +215,60 @@ function ReworkForm({ request }: { request: RequestView }) {
   );
   const serverErrors = fieldErrors(save.error ?? resubmit.error) as Errors & Record<string, string>;
 
-  const checked = () => {
-    const result = validate(form, saved);
+  const checked = (forSubmit: boolean) => {
+    const result = validate(form, saved, forSubmit);
     setErrors(result.errors);
     return result.payload;
   };
   const onSave = (event: FormEvent) => {
     event.preventDefault();
-    const payload = checked();
-    if (payload) save.mutate(payload);
+    const payload = checked(false);
+    if (payload) save.mutate({ payload, snapshot: form });
   };
   const onResubmit = () => {
-    const payload = checked();
+    const payload = checked(true);
     if (payload) resubmit.mutate({ payload: dirty ? payload : null, snapshot: form });
   };
-  const busy = save.isPending || resubmit.isPending;
+  const busy = save.isPending || resubmit.isPending || conflicts.length > 0;
 
   return (
     <Panel component="form" noValidate onSubmit={onSave} gap={16} sx={{ flex: 1 }} data-testid="rework-form">
       <PanelTitle>{t.title}</PanelTitle>
+      {conflicts.length > 0 ? (
+        <Notice tone="warning" title={t.conflictTitle} testId="rework-conflicts">
+          {t.conflictText}
+          {conflicts.map(({ field, theirs }) => (
+            <Box key={field} sx={{ pt: '8px' }} data-testid={`rework-conflict-${field}`}>
+              {t.conflictLine(
+                t.fields[FIELD[field]] ?? field,
+                valueLabel(FIELD[field], theirs),
+                valueLabel(FIELD[field], form[field]),
+              )}
+              <Box sx={{ display: 'flex', gap: '8px', pt: '4px' }}>
+                <Button
+                  variant="outlined"
+                  sx={{ height: 32 }}
+                  onClick={() => resolve(field)}
+                  data-testid="action-keep-mine"
+                >
+                  {t.keepMine}
+                </Button>
+                <Button
+                  variant="outlined"
+                  sx={{ height: 32 }}
+                  onClick={() => {
+                    setForm((prev) => ({ ...prev, [field]: theirs }));
+                    resolve(field);
+                  }}
+                  data-testid="action-take-theirs"
+                >
+                  {t.takeTheirs}
+                </Button>
+              </Box>
+            </Box>
+          ))}
+        </Notice>
+      ) : null}
       <TextField
         label={f.address}
         required
@@ -218,7 +302,8 @@ function ReworkForm({ request }: { request: RequestView }) {
           label={f.contactName}
           value={form.contactName}
           onChange={set('contactName')}
-          maxLength={200}
+          maxLength={255}
+          error={errors.contactName ?? serverErrors.contactName}
           testId="rework-contact-name"
         />
         <TextField

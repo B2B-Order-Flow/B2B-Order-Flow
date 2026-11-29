@@ -15,8 +15,10 @@ const t = texts.rework;
 const REVISIONS_QUERY = { page: 0, size: 20 };
 
 /** Значение поля ревизии для человека: перечисления — подписями, дата — по-русски, пусто — «—». */
-function valueLabel(field: string, value: string | undefined): string {
-  if (value === undefined || value === null || value === '') return '—';
+export function valueLabel(field: string, raw: unknown): string {
+  if (raw === undefined || raw === null || raw === '') return '—';
+  // По контракту значения — строки; защита на случай числа
+  const value = String(raw);
   switch (field) {
     case 'tariffType':
       return texts.tariffType[value as TariffType] ?? value;
