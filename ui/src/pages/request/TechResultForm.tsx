@@ -40,7 +40,7 @@ export function TechResultForm({ request, stage }: { request: RequestView; stage
   const [errors, setErrors] = useState<Errors>({});
   const [confirmNone, setConfirmNone] = useState(false);
   const reasons = useRejectionReasons(stage.type);
-  // «Есть со стройкой» ядро примет с недели 3 (T06): до тех пор — 409 ILLEGAL_TRANSITION
+  // Пока ядро не принимает WITH_CONSTRUCTION (409 ILLEGAL_TRANSITION), показываем подсказку; убрать вместе с поддержкой T06
   const [constructionUnavailable, setConstructionUnavailable] = useState(false);
 
   const save = useRequestAction(
