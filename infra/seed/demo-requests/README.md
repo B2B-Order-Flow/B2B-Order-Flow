@@ -7,12 +7,12 @@
 Перед запуском должны быть подняты стенд в DEMO-профиле и миграции `db/demo`.
 
 ```powershell
-$env:BFF_URL = "http://localhost:8000"
+$env:BFF_URL = "http://localhost"
 $env:DEMO_PASSWORD = "<пароль из DEMO_PASSWORD>"
 python infra/seed/demo-requests/seed_demo_requests.py
 ```
 
-Логины и компании заданы в `seed_demo_requests.py` согласно
+Порт `8000` доступен при подключении `compose.app-ports.yaml`. Логины и компании заданы в `seed_demo_requests.py` согласно
 `infra/seed/README.md`. При повторном запуске создаются новые заявки благодаря
 новому `Idempotency-Key`.
 

@@ -13,7 +13,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 
-BASE_URL = os.getenv("BFF_URL", "http://localhost:8000").rstrip("/")
+BASE_URL = os.getenv("BFF_URL", "http://localhost").rstrip("/")
 PASSWORD = os.getenv("DEMO_PASSWORD")
 
 SCENARIOS = (
@@ -32,7 +32,6 @@ SCENARIOS = (
         "speed": 500,
         "preference": "CLIENT_FORM",
         "comment": "Демо-заявка SC-02: склад, индивидуальная цена и скидка 15%",
-        "discountPercent": "15.00",
         "managerTerms": {"tariffType": "INDIVIDUAL", "contractType": "CLIENT_FORM", "discountPercent": "15.00"},
     },
     {
@@ -43,6 +42,7 @@ SCENARIOS = (
         "preference": "CLIENT_FORM",
         "comment": "Демо-заявка SC-03: логистический центр, требуется стройка",
         "managerTerms": {"tariffType": "INDIVIDUAL", "contractType": "CLIENT_FORM", "discountPercent": "10.00"},
+        "claimManager": True,
     },
     {
         "code": "EC-07",
@@ -60,6 +60,7 @@ SCENARIOS = (
         "preference": "CLIENT_FORM",
         "comment": "Демо-заявка EC-20: отмена после начала работ с компенсацией затрат",
         "managerTerms": {"tariffType": "INDIVIDUAL", "contractType": "CLIENT_FORM", "discountPercent": "10.00"},
+        "claimManager": True,
     },
 )
 
@@ -107,9 +108,6 @@ def create_and_submit(scenario: dict[str, object]) -> dict[str, object]:
         "contractPreference": scenario["preference"],
         "clientComment": scenario["comment"],
     }
-    if "discountPercent" in scenario:
-        body["discountPercent"] = scenario["discountPercent"]
-
     draft = call(
         "POST",
         "/api/v1/requests",
@@ -133,7 +131,16 @@ def create_and_submit(scenario: dict[str, object]) -> dict[str, object]:
         )
         manager_token = manager_login_response["accessToken"]
         current = call("GET", f"/api/v1/requests/{request_id}", token=manager_token)
-        terms_body = {**terms, "version": current.get("version", 0)}
+        terms_version = current.get("version", 0)
+        if scenario.get("claimManager"):
+            claimed = call(
+                "POST",
+                f"/api/v1/requests/{request_id}/claim",
+                token=manager_token,
+                body={"version": terms_version},
+            )
+            terms_version = claimed.get("version", terms_version)
+        terms_body = {**terms, "version": terms_version}
         updated = call(
             "POST",
             f"/api/v1/requests/{request_id}/commercial-terms",
