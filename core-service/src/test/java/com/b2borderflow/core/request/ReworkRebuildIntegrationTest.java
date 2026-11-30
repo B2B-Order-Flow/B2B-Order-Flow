@@ -79,6 +79,15 @@ class ReworkRebuildIntegrationTest extends WeekThreeApiSupport {
                 .extracting(change -> change.get("field"))
                 .contains("speedMbps", "contractType");
 
+        // План маршрута показывает и ещё не созданное согласование по новой версии.
+        ApiResponse route = get("/internal/v1/requests/" + flow.requestId() + "/route",
+                flow.managerToken(), Role.SALES_MANAGER);
+        assertStatus(route, 200);
+        assertThat((List<Map<String, Object>>) route.body().get("stages"))
+                .extracting(stage -> stage.get("type"))
+                .contains("TECH_CHECK", "LEGAL_APPROVAL")
+                .doesNotContain("FINANCE_APPROVAL");
+
         // T06 после доработки: финансовое согласование исчезло, осталось юридическое.
         Map<String, Object> tech = stageOf(card(flow), "TECH_CHECK");
         ApiResponse result = post("/internal/v1/stages/" + techStageId + "/tech-result",
