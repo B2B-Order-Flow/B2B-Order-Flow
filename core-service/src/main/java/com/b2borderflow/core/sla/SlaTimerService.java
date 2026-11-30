@@ -158,6 +158,35 @@ public class SlaTimerService {
                 });
     }
 
+    /** Снимает автопаузу только с ожидаемой причиной: ручные паузы не трогаются. */
+    @Transactional
+    public boolean resumePause(SlaTimer timer, PauseReasonCode reason) {
+        Optional<SlaPause> active = activePause(timer.getId());
+        if (active.isEmpty() || active.get().getReasonCode() != reason) {
+            return false;
+        }
+        return resume(timer);
+    }
+
+    /** Возобновляет все таймеры заявки, стоящие на паузе указанной причины (T10, T22). */
+    @Transactional
+    public int resumePauses(UUID requestId, PauseReasonCode reason) {
+        int resumed = 0;
+        for (SlaTimer timer : timerRepository.findByRequestIdAndStatusIn(
+                requestId, java.util.List.of(SlaTimerStatus.PAUSED))) {
+            if (resumePause(timer, reason)) {
+                resumed++;
+            }
+        }
+        return resumed;
+    }
+
+    /** Ставит автопаузу на таймер этапа, если он ещё идёт; повторная пауза не создаётся. */
+    @Transactional
+    public void pauseStage(RequestStage stage, PauseReasonCode reasonCode, String comment) {
+        pause(stage, reasonCode, comment, null, null);
+    }
+
     public Optional<SlaTimer> findActiveStageTimer(UUID stageId) {
         return timerRepository.findFirstByStageIdAndStatusIn(stageId, ACTIVE);
     }

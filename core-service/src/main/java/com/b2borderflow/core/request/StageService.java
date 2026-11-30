@@ -70,11 +70,10 @@ public class StageService {
             RequestStageStatus.IN_PROGRESS,
             RequestStageStatus.RETURNED);
 
-    /** Согласование, которое ещё не принято, удерживает волну от перехода дальше. */
-    private static final Set<RequestStageStatus> OPEN_APPROVAL_STATUSES = EnumSet.of(
+    /** Согласование удерживает волну, пока по нему не принято решение (RETURNED уже решён). */
+    private static final Set<RequestStageStatus> PENDING_APPROVAL_STATUSES = EnumSet.of(
             RequestStageStatus.QUEUED,
-            RequestStageStatus.IN_PROGRESS,
-            RequestStageStatus.RETURNED);
+            RequestStageStatus.IN_PROGRESS);
 
     /** Деньги приходят строкой: ровно два знака после точки (api-contract.md, 10.1). */
     private static final Pattern MONEY = Pattern.compile("^[0-9]+\\.[0-9]{2}$");
@@ -400,7 +399,7 @@ public class StageService {
         // согласующих завершают этап через этот метод, поэтому продвижение
         // волны живёт рядом с завершением этапа.
         if (status == RequestStageStatus.DONE && saved.getType().isApproval()) {
-            advanceApprovalRoute(loadRequest(saved), now);
+            resolveApprovalWave(loadRequest(saved), now);
         }
         return saved;
     }
@@ -551,11 +550,15 @@ public class StageService {
     }
 
     /**
-     * T09/T11: когда в текущей волне нет незавершённых согласований, создаётся
-     * управленческое (волна 2), иначе — переход к подписанию договора
+     * T09/T11: волна согласований завершена, когда в ней не осталось этапов
+     * в {@code QUEUED}/{@code IN_PROGRESS}. Если в завершённой волне есть
+     * {@code RETURNED}, заявка уходит в доработку даже при последнем
+     * «Согласовать»; следующая волна не создаётся и T11 не выполняется.
+     * Иначе создаётся управленческое (волна 2) либо выполняется T11
      * (status-model.md, T09 и T11; routing-rules.md, 6.3).
      */
-    private void advanceApprovalRoute(Request request, OffsetDateTime now) {
+    @Transactional
+    public void resolveApprovalWave(Request request, OffsetDateTime now) {
         if (request.getStatus() != RequestStatus.IN_APPROVAL) {
             return;
         }
@@ -567,7 +570,15 @@ public class StageService {
         if (approvals.isEmpty()) {
             return;
         }
-        if (approvals.stream().anyMatch(stage -> OPEN_APPROVAL_STATUSES.contains(stage.getStatus()))) {
+        if (approvals.stream().anyMatch(stage -> PENDING_APPROVAL_STATUSES.contains(stage.getStatus()))) {
+            return;
+        }
+
+        List<RequestStage> returned = approvals.stream()
+                .filter(stage -> stage.getStatus() == RequestStageStatus.RETURNED)
+                .toList();
+        if (!returned.isEmpty()) {
+            startReworkAfterApprovals(request, returned, now);
             return;
         }
 
@@ -581,6 +592,31 @@ public class StageService {
         if (approvals.stream().allMatch(stage -> stage.getStatus() == RequestStageStatus.DONE)) {
             completeApprovals(request, now);
         }
+    }
+
+    /** T09: волна решена с возвратом — заявка на доработку, возвращённые этапы на паузе. */
+    private void startReworkAfterApprovals(Request request, List<RequestStage> returned, OffsetDateTime now) {
+        String previousStatus = request.getStatus().name();
+        request.setStatus(RequestStatus.REWORK);
+        request.setStatusChangedAt(now);
+        requestRepository.saveAndFlush(request);
+
+        for (RequestStage stage : returned) {
+            stage.setFinishedAt(now);
+            stageRepository.saveAndFlush(stage);
+            slaTimerService.pauseStage(stage, com.b2borderflow.core.sla.PauseReasonCode.REWORK,
+                    "Возврат на доработку с этапа согласования");
+            notificationService.notifyManager(request, NotificationEvent.APPROVAL_RETURNED,
+                    Map.of("stageType", stage.getType().name(), "status", RequestStatus.REWORK.name()));
+        }
+
+        auditService.recordSystem(request.getCompanyId(), request.getId(),
+                AuditAction.REQUEST_STATUS_CHANGED, "REQUEST", request.getId(),
+                previousStatus, RequestStatus.REWORK.name(), null,
+                Map.of("transition", "T09",
+                        "returnedStages", returned.stream().map(stage -> stage.getId().toString()).toList()));
+        notificationService.notifyAuthorAndManager(request, NotificationEvent.STATUS_CHANGED,
+                Map.of("status", RequestStatus.REWORK.name()));
     }
 
     /**
