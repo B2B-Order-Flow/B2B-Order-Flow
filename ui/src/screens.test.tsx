@@ -283,7 +283,7 @@ describe('UI-08. Действия SC-01', () => {
 });
 
 describe('UI-08. Результат ТВ «со стройкой»', () => {
-  it('пока ядро не принимает стройку и отвечает 409 — форма показывает понятный текст', async () => {
+  it('409 показывается стандартной ошибкой, без советов выбрать другой результат', async () => {
     signIn('TECH_SPECIALIST');
     const taken = stage({ status: 'IN_PROGRESS', assigneeId: 'u-orlov', version: 1 });
     mockApi({
@@ -301,10 +301,7 @@ describe('UI-08. Результат ТВ «со стройкой»', () => {
     await user.type(screen.getByTestId('tech-days'), '20');
     await user.click(screen.getByTestId('action-tech-result'));
 
-    expect(await screen.findByTestId('tech-construction-unavailable')).toHaveTextContent(
-      texts.techResult.constructionUnavailableTitle,
-    );
-    expect(screen.queryByText(texts.errors.ILLEGAL_TRANSITION!)).not.toBeInTheDocument();
+    expect(await screen.findByText(texts.errors.ILLEGAL_TRANSITION!)).toBeInTheDocument();
     expect(screen.queryByTestId('tech-return')).not.toBeInTheDocument();
   });
 
