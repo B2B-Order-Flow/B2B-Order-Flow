@@ -56,10 +56,9 @@ public class ApprovalService {
     private static final Set<ApprovalType> PROFILE_TYPES =
             EnumSet.of(ApprovalType.LEGAL, ApprovalType.FINANCE, ApprovalType.PROCUREMENT);
 
-    private static final Set<RequestStageStatus> OPEN_STAGE_STATUSES = EnumSet.of(
+    private static final Set<RequestStageStatus> DECIDABLE_STATUSES = EnumSet.of(
             RequestStageStatus.QUEUED,
-            RequestStageStatus.IN_PROGRESS,
-            RequestStageStatus.RETURNED);
+            RequestStageStatus.IN_PROGRESS);
 
     private final RequestStageRepository stageRepository;
     private final RequestRepository requestRepository;
@@ -124,7 +123,7 @@ public class ApprovalService {
             throw new ApiException(ErrorCode.STAGE_NOT_IN_YOUR_QUEUE,
                     "Этап не в очереди активной роли");
         }
-        if (!OPEN_STAGE_STATUSES.contains(stage.getStatus())) {
+        if (!DECIDABLE_STATUSES.contains(stage.getStatus())) {
             throw new ApiException(ErrorCode.STAGE_ALREADY_DECIDED,
                     "Этап " + stage.getType() + " уже закрыт или решение уже принято");
         }
@@ -138,7 +137,6 @@ public class ApprovalService {
         String comment = normalize(payload.getComment());
         String reasonCode = normalize(payload.getReasonCode());
         validateDecision(decision, comment, reasonCode, stage.getType());
-        requireProfileDecisionAllowed(stage, request, decision);
 
         OffsetDateTime now = OffsetDateTime.now(clock);
 
@@ -289,7 +287,8 @@ public class ApprovalService {
         List<RequestStage> cancelled = new ArrayList<>();
         for (RequestStage other : stageRepository.findByRequestIdOrderByCreatedAtAsc(request.getId())) {
             if (other.getId().equals(decided.getId())
-                    || !OPEN_STAGE_STATUSES.contains(other.getStatus())) {
+                    || !Set.of(RequestStageStatus.QUEUED, RequestStageStatus.IN_PROGRESS,
+                    RequestStageStatus.RETURNED).contains(other.getStatus())) {
                 continue;
             }
             other.setStatus(RequestStageStatus.CANCELLED);
@@ -335,25 +334,6 @@ public class ApprovalService {
                         List.of(new Violation("comment", "REQUIRED", "Комментарий обязателен")));
             }
         }
-    }
-
-    /**
-     * Защита от «повторного согласования» после утверждённого решения: профильный
-     * этап, который уже принят в текущей волне, не возвращается и не отклоняется.
-     */
-    private void requireProfileDecisionAllowed(RequestStage stage, Request request,
-                                               ApprovalDecisionValue decision) {
-        if (decision == ApprovalDecisionValue.APPROVE || !stage.getType().isApproval()) {
-            return;
-        }
-        boolean decidedBefore = decisionRepository
-                .findFirstByStageIdAndSupersededAtIsNullOrderByDecidedAtDesc(stage.getId())
-                .isPresent();
-        if (!decidedBefore) {
-            return;
-        }
-        throw new ApiException(ErrorCode.STAGE_ALREADY_DECIDED,
-                "По этапу уже принято решение");
     }
 
     private ApprovalDecisionValue decisionValue(

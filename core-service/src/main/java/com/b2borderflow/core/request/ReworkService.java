@@ -1,11 +1,9 @@
 package com.b2borderflow.core.request;
 
-import com.b2borderflow.core.api.model.PageInfo;
 import com.b2borderflow.core.api.model.RequestRevisionPage;
 import com.b2borderflow.core.api.model.RequestView;
 import com.b2borderflow.core.api.model.RouteStageView;
 import com.b2borderflow.core.api.model.RouteView;
-import com.b2borderflow.core.api.model.StageStatus;
 import com.b2borderflow.core.api.support.ApiEnums;
 import com.b2borderflow.core.audit.AuditAction;
 import com.b2borderflow.core.audit.AuditService;
@@ -17,8 +15,6 @@ import com.b2borderflow.core.notification.NotificationEvent;
 import com.b2borderflow.core.notification.NotificationService;
 import com.b2borderflow.core.routing.ApprovalType;
 import com.b2borderflow.core.routing.RoutePlan;
-import com.b2borderflow.core.routing.RoutingParametersFactory;
-import com.b2borderflow.core.routing.RoutingService;
 import com.b2borderflow.core.security.CurrentUser;
 import com.b2borderflow.core.security.CurrentUserProvider;
 import com.b2borderflow.core.sla.PauseReasonCode;
@@ -28,7 +24,6 @@ import java.time.Clock;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -63,8 +58,6 @@ public class ReworkService {
     private final RouteRebuildService routeRebuildService;
     private final StageService stageService;
     private final SlaTimerService slaTimerService;
-    private final RoutingService routingService;
-    private final RoutingParametersFactory parametersFactory;
     private final CurrentUserProvider currentUserProvider;
     private final AuditService auditService;
     private final NotificationService notificationService;
@@ -79,8 +72,6 @@ public class ReworkService {
                          RouteRebuildService routeRebuildService,
                          StageService stageService,
                          SlaTimerService slaTimerService,
-                         RoutingService routingService,
-                         RoutingParametersFactory parametersFactory,
                          CurrentUserProvider currentUserProvider,
                          AuditService auditService,
                          NotificationService notificationService,
@@ -94,8 +85,6 @@ public class ReworkService {
         this.routeRebuildService = routeRebuildService;
         this.stageService = stageService;
         this.slaTimerService = slaTimerService;
-        this.routingService = routingService;
-        this.parametersFactory = parametersFactory;
         this.currentUserProvider = currentUserProvider;
         this.auditService = auditService;
         this.notificationService = notificationService;
