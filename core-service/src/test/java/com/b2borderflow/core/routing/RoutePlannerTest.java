@@ -222,6 +222,17 @@ class RoutePlannerTest {
     // --- пороги из routing_config ---
 
     @Test
+    void routeSnapshotRoundTripsRulesAndConstruction() {
+        RoutePlan plan = finalPlan(sc03().build());
+
+        RoutePlan restored = RoutePlan.fromSnapshot(plan.toSnapshot());
+
+        assertThat(restored).isEqualTo(plan);
+        assertThat(restored.wave2()).containsExactly(ApprovalType.MANAGEMENT);
+        assertThat(restored.construction()).isTrue();
+    }
+
+    @Test
     void thresholdsComeFromRoutingConfigValues() {
         Map<String, Object> values = Map.of(
                 RoutingThresholds.KEY_DEBT_THRESHOLD_RUB, 100000,

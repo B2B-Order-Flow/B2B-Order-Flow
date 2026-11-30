@@ -62,6 +62,16 @@ public enum RoutingRule {
         return code;
     }
 
+    /** Восстанавливает правило из кода в снимке маршрута. */
+    public static RoutingRule fromCode(String code) {
+        for (RoutingRule rule : values()) {
+            if (rule.code.equals(code)) {
+                return rule;
+            }
+        }
+        throw new IllegalArgumentException("Неизвестный код правила маршрутизации: " + code);
+    }
+
     public ApprovalType approvalType() {
         return approvalType;
     }

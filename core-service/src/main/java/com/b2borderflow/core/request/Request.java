@@ -13,7 +13,10 @@ import jakarta.persistence.Version;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import java.util.Map;
 import java.util.UUID;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 
 /**
  * Заявка клиента. Статус меняется только через сервис переходов;
@@ -61,6 +64,15 @@ public class Request extends AuditableEntity {
 
     @Column(name = "route_version", nullable = false)
     private int routeVersion;
+
+    /**
+     * Маршрут, зафиксированный на T06: коды сработавших правил и признак стройки.
+     * Вторая волна читает его, а не текущий routing_config: новые пороги применяются
+     * только при следующей пересборке маршрута (routing-rules.md, 4 и 6.1).
+     */
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "route_snapshot", columnDefinition = "jsonb")
+    private Map<String, Object> routeSnapshot;
 
     @Version
     @Column(name = "version", nullable = false)
@@ -246,6 +258,14 @@ public class Request extends AuditableEntity {
 
     public void setRouteVersion(int routeVersion) {
         this.routeVersion = routeVersion;
+    }
+
+    public Map<String, Object> getRouteSnapshot() {
+        return routeSnapshot;
+    }
+
+    public void setRouteSnapshot(Map<String, Object> routeSnapshot) {
+        this.routeSnapshot = routeSnapshot;
     }
 
     public long getVersion() {

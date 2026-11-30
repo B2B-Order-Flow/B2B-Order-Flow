@@ -13,8 +13,10 @@ import com.b2borderflow.core.error.ErrorCode;
 import com.b2borderflow.core.error.Violation;
 import com.b2borderflow.core.notification.NotificationEvent;
 import com.b2borderflow.core.notification.NotificationService;
+import com.b2borderflow.core.routing.ApprovalType;
 import com.b2borderflow.core.routing.RoutePlan;
 import com.b2borderflow.core.routing.RoutingParametersFactory;
+import com.b2borderflow.core.routing.RoutingRule;
 import com.b2borderflow.core.routing.RoutingService;
 import com.b2borderflow.core.security.CurrentUser;
 import com.b2borderflow.core.security.CurrentUserProvider;
@@ -22,6 +24,7 @@ import com.b2borderflow.core.sla.SlaTimer;
 import com.b2borderflow.core.sla.SlaTimerService;
 import com.b2borderflow.core.user.AppUser;
 import com.b2borderflow.core.user.AppUserRepository;
+import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
@@ -33,12 +36,15 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Pattern;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
  * Этапы маршрута: очередь и «мои задачи», взятие и назначение, результат ТВ,
- * завершение монтажа и активация (docs/system/status-model.md, 6.1, 6.1.2).
+ * окончательный маршрут и волны согласований (T05–T07, T11), завершение
+ * монтажа и активация (docs/system/status-model.md, 6.1, 6.1.2;
+ * routing-rules.md, 6.2–6.3).
  *
  * <p>Каждый метод — одна транзакция: статус этапа/заявки, аудит, уведомления и
  * таймер SLA коммитятся вместе. Этапы очереди создаются в {@code QUEUED} без
@@ -63,6 +69,15 @@ public class StageService {
             RequestStageStatus.QUEUED,
             RequestStageStatus.IN_PROGRESS,
             RequestStageStatus.RETURNED);
+
+    /** Согласование, которое ещё не принято, удерживает волну от перехода дальше. */
+    private static final Set<RequestStageStatus> OPEN_APPROVAL_STATUSES = EnumSet.of(
+            RequestStageStatus.QUEUED,
+            RequestStageStatus.IN_PROGRESS,
+            RequestStageStatus.RETURNED);
+
+    /** Деньги приходят строкой: ровно два знака после точки (api-contract.md, 10.1). */
+    private static final Pattern MONEY = Pattern.compile("^[0-9]+\\.[0-9]{2}$");
 
     private final RequestStageRepository stageRepository;
     private final RequestRepository requestRepository;
@@ -257,17 +272,16 @@ public class StageService {
         }
         com.b2borderflow.core.request.TechResult result =
                 com.b2borderflow.core.request.TechResult.valueOf(requested.name());
-        if (result == com.b2borderflow.core.request.TechResult.WITH_CONSTRUCTION) {
-            throw ApiException.illegalTransition(
-                    "T06 и стройка появятся на неделе 3; на неделе 2 результат WITH_CONSTRUCTION недоступен");
-        }
 
         OffsetDateTime now = OffsetDateTime.now(clock);
         if (result == com.b2borderflow.core.request.TechResult.NONE) {
             rejectByTechResult(stage, request, actor, payload, now);
             return stageViewMapper.toView(stage, request.getNumber(), false);
         }
-        return acceptByTechResult(stage, request, actor, now);
+        ConstructionTerms construction = result == com.b2borderflow.core.request.TechResult.WITH_CONSTRUCTION
+                ? requireConstructionTerms(payload)
+                : null;
+        return acceptByTechResult(stage, request, actor, result, construction, now);
     }
 
     @Transactional
@@ -382,6 +396,12 @@ public class StageService {
         stage.setFinishedAt(now);
         RequestStage saved = stageRepository.saveAndFlush(stage);
         slaTimerService.stopStageTimer(saved);
+        // T11: завершённое согласование двигает волну маршрута. Решения
+        // согласующих завершают этап через этот метод, поэтому продвижение
+        // волны живёт рядом с завершением этапа.
+        if (status == RequestStageStatus.DONE && saved.getType().isApproval()) {
+            advanceApprovalRoute(loadRequest(saved), now);
+        }
         return saved;
     }
 
@@ -439,23 +459,29 @@ public class StageService {
     }
 
     private StageView acceptByTechResult(RequestStage stage, Request request, CurrentUser actor,
-                                         OffsetDateTime now) {
-        ServiceOffer offer = request.getSelectedOfferId() == null
-                ? null
-                : serviceOfferRepository.findById(request.getSelectedOfferId()).orElse(null);
-        RoutePlan finalRoute = routingService.finalRoute(routingParametersFactory.from(request, offer));
-        if (finalRoute.requiresApprovals()) {
-            throw ApiException.illegalTransition(
-                    "По окончательному маршруту нужны согласования (T06); они появятся на неделе 3");
-        }
+                                         com.b2borderflow.core.request.TechResult result,
+                                         ConstructionTerms construction, OffsetDateTime now) {
         if (request.getManagerId() == null) {
             throw ApiException.illegalTransition("У заявки не назначен менеджер");
         }
 
+        request.setTechResult(result.name());
+        if (construction != null) {
+            request.setCapex(construction.capex());
+            request.setConstructionDays(construction.days());
+        }
+        RoutePlan finalRoute = finalRoute(request);
+        // T06 фиксирует окончательный маршрут: вторая волна должна читать его снимок,
+        // а не пересчитывать пороги из routing_config (routing-rules.md, 4 и 6.1).
+        request.setRouteSnapshot(finalRoute.toSnapshot());
+        boolean approvals = finalRoute.requiresApprovals();
+
         String previousStatus = request.getStatus().name();
-        request.setTechResult(com.b2borderflow.core.request.TechResult.AVAILABLE.name());
+        String newStatus = approvals
+                ? RequestStatus.IN_APPROVAL.name()
+                : RequestStatus.CONTRACT_SIGNING.name();
         request.setRequestClass(finalRoute.requestClass().name());
-        request.setStatus(RequestStatus.CONTRACT_SIGNING);
+        request.setStatus(RequestStatus.valueOf(newStatus));
         request.setStatusChangedAt(now);
         requestRepository.saveAndFlush(request);
 
@@ -463,21 +489,191 @@ public class StageService {
         // маршрут — не пересборка, поэтому route_version не растёт (routing-rules.md, 6.1).
         slaTimerService.stopControlTimer(request.getId(), com.b2borderflow.core.sla.SlaTimerKind.TECH_RESULT);
         finishStage(stage, RequestStageStatus.DONE, now);
-        createStage(request, RequestStageType.CONTRACT_SIGNING, null,
-                request.getManagerId(), RequestStageStatus.IN_PROGRESS, finalRoute.requiredByRules());
+
+        if (approvals) {
+            // T06: волна 1 создаётся параллельно; если профильных нет, сразу
+            // создаётся управленческое. Волна 2 появится после завершения волны 1.
+            createFinalRouteStages(request, finalRoute);
+        } else {
+            // T07: согласований нет — сразу подписание договора.
+            createStage(request, RequestStageType.CONTRACT_SIGNING, null,
+                    request.getManagerId(), RequestStageStatus.IN_PROGRESS, finalRoute.requiredByRules());
+        }
 
         Map<String, Object> details = new HashMap<>();
-        details.put("result", "AVAILABLE");
+        details.put("result", result.name());
+        if (construction != null) {
+            details.put("capex", construction.capex().toPlainString());
+            details.put("constructionDays", construction.days());
+        }
         details.put("requiredByRules", finalRoute.requiredByRules());
         details.put("requestClass", finalRoute.requestClass().name());
+        details.put("wave1", finalRoute.wave1().stream().map(Enum::name).toList());
+        details.put("wave2", finalRoute.wave2().stream().map(Enum::name).toList());
         auditStage(actor, request, stage, AuditAction.REQUEST_TECH_RESULT_SET,
                 null, details);
         auditService.record(actor, request.getCompanyId(), request.getId(),
                 AuditAction.REQUEST_STATUS_CHANGED, "REQUEST", request.getId(),
-                previousStatus, RequestStatus.CONTRACT_SIGNING.name(), null,
-                Map.of("transition", "T07"));
-        notificationService.notifyAuthorAndManager(request, NotificationEvent.CONTRACT_READY);
+                previousStatus, newStatus, null,
+                Map.of("transition", approvals ? "T06" : "T07"));
+
+        if (approvals) {
+            notificationService.notifyAuthorAndManager(request, NotificationEvent.STATUS_CHANGED,
+                    Map.of("status", newStatus));
+        } else {
+            notificationService.notifyAuthorAndManager(request, NotificationEvent.CONTRACT_READY);
+        }
         return stageViewMapper.toView(stage, request.getNumber(), false);
+    }
+
+    /**
+     * T06: создаёт этапы согласований окончательного маршрута.
+     * Профильные согласования волны 1 создаются все сразу — они выполняются
+     * параллельно; управленческое создаётся в {@link #advanceApprovalRoute}
+     * только после того, как в волне 1 не осталось незавершённых этапов
+     * (routing-rules.md, 6.2–6.3).
+     */
+    private void createFinalRouteStages(Request request, RoutePlan route) {
+        List<ApprovalType> wave1 = route.wave1();
+        if (wave1.isEmpty()) {
+            if (route.requires(ApprovalType.MANAGEMENT)) {
+                createApprovalStage(request, ApprovalType.MANAGEMENT, route);
+            }
+            return;
+        }
+        wave1.forEach(type -> createApprovalStage(request, type, route));
+    }
+
+    private RequestStage createApprovalStage(Request request, ApprovalType type, RoutePlan route) {
+        return createStage(request, approvalStageType(type), approvalQueueRole(type), null,
+                RequestStageStatus.QUEUED,
+                route.rulesFor(type).stream().map(RoutingRule::code).toList());
+    }
+
+    /**
+     * T09/T11: когда в текущей волне нет незавершённых согласований, создаётся
+     * управленческое (волна 2), иначе — переход к подписанию договора
+     * (status-model.md, T09 и T11; routing-rules.md, 6.3).
+     */
+    private void advanceApprovalRoute(Request request, OffsetDateTime now) {
+        if (request.getStatus() != RequestStatus.IN_APPROVAL) {
+            return;
+        }
+        List<RequestStage> approvals = stageRepository
+                .findByRequestIdAndRouteVersionOrderByCreatedAtAsc(request.getId(), request.getRouteVersion())
+                .stream()
+                .filter(stage -> stage.getType().isApproval())
+                .toList();
+        if (approvals.isEmpty()) {
+            return;
+        }
+        if (approvals.stream().anyMatch(stage -> OPEN_APPROVAL_STATUSES.contains(stage.getStatus()))) {
+            return;
+        }
+
+        RoutePlan route = fixedRoute(request);
+        boolean managementExists = approvals.stream()
+                .anyMatch(stage -> stage.getType() == RequestStageType.MGMT_APPROVAL);
+        if (route.requires(ApprovalType.MANAGEMENT) && !managementExists) {
+            createApprovalStage(request, ApprovalType.MANAGEMENT, route);
+            return;
+        }
+        if (approvals.stream().allMatch(stage -> stage.getStatus() == RequestStageStatus.DONE)) {
+            completeApprovals(request, now);
+        }
+    }
+
+    /**
+     * Маршрут, зафиксированный на T06. {@code routing_config} читается только при
+     * построении/пересборке маршрута; смена порога между волнами не должна ни
+     * добавлять, ни убирать уже запланированное управленческое согласование
+     * (routing-rules.md, 4 и 6.1). Для старых заявок без снимка — пересчёт.
+     */
+    private RoutePlan fixedRoute(Request request) {
+        Map<String, Object> snapshot = request.getRouteSnapshot();
+        if (snapshot == null || snapshot.isEmpty()) {
+            return finalRoute(request);
+        }
+        return RoutePlan.fromSnapshot(snapshot);
+    }
+
+    /** T11: все согласования маршрута решены — этап подписания договора. */
+    private void completeApprovals(Request request, OffsetDateTime now) {
+        if (request.getManagerId() == null) {
+            throw ApiException.illegalTransition("У заявки не назначен менеджер");
+        }
+        String previousStatus = request.getStatus().name();
+        request.setStatus(RequestStatus.CONTRACT_SIGNING);
+        request.setStatusChangedAt(now);
+        requestRepository.saveAndFlush(request);
+
+        createStage(request, RequestStageType.CONTRACT_SIGNING, null,
+                request.getManagerId(), RequestStageStatus.IN_PROGRESS, List.of());
+
+        auditService.recordSystem(request.getCompanyId(), request.getId(),
+                AuditAction.REQUEST_STATUS_CHANGED, "REQUEST", request.getId(),
+                previousStatus, RequestStatus.CONTRACT_SIGNING.name(), null,
+                Map.of("transition", "T11", "actor", "SYSTEM"));
+        notificationService.notifyAuthorAndManager(request, NotificationEvent.CONTRACT_READY);
+    }
+
+    private RoutePlan finalRoute(Request request) {
+        ServiceOffer offer = request.getSelectedOfferId() == null
+                ? null
+                : serviceOfferRepository.findById(request.getSelectedOfferId()).orElse(null);
+        return routingService.finalRoute(routingParametersFactory.from(request, offer));
+    }
+
+    private static RequestStageType approvalStageType(ApprovalType type) {
+        return switch (type) {
+            case LEGAL -> RequestStageType.LEGAL_APPROVAL;
+            case FINANCE -> RequestStageType.FINANCE_APPROVAL;
+            case PROCUREMENT -> RequestStageType.PROCUREMENT_APPROVAL;
+            case MANAGEMENT -> RequestStageType.MGMT_APPROVAL;
+        };
+    }
+
+    private static Role approvalQueueRole(ApprovalType type) {
+        return switch (type) {
+            case LEGAL -> Role.LAWYER;
+            case FINANCE -> Role.FINANCE_CONTROLLER;
+            case PROCUREMENT -> Role.PROCUREMENT_SPECIALIST;
+            case MANAGEMENT -> Role.B2B_HEAD;
+        };
+    }
+
+    /**
+     * T06 принимает ТВ «со стройкой» только с CAPEX и сроком: без них этап
+     * «Стройка» не имеет ни бюджета, ни норматива SLA (api-contract.md, 10.8;
+     * sla.md, 4).
+     */
+    private static ConstructionTerms requireConstructionTerms(TechResultPayload payload) {
+        String rawCapex = payload.getCapex();
+        if (rawCapex == null || rawCapex.isBlank()) {
+            throw ApiException.validation("Укажите CAPEX для ТВ со стройкой",
+                    List.of(new Violation("capex", "REQUIRED", "CAPEX обязателен при WITH_CONSTRUCTION")));
+        }
+        String capexValue = rawCapex.trim();
+        if (!MONEY.matcher(capexValue).matches()) {
+            throw ApiException.validation("CAPEX должен быть деньгами с двумя знаками после точки",
+                    List.of(new Violation("capex", "INVALID", "Формат: 300000.00")));
+        }
+        BigDecimal capex = new BigDecimal(capexValue);
+        if (capex.signum() <= 0) {
+            throw ApiException.validation("CAPEX должен быть больше нуля",
+                    List.of(new Violation("capex", "INVALID", "CAPEX больше нуля")));
+        }
+        Integer days = payload.getConstructionDays();
+        if (days == null) {
+            throw ApiException.validation("Укажите срок стройки",
+                    List.of(new Violation("constructionDays", "REQUIRED",
+                            "Срок обязателен при WITH_CONSTRUCTION")));
+        }
+        if (days < 1) {
+            throw ApiException.validation("Срок стройки должен быть не меньше одного дня",
+                    List.of(new Violation("constructionDays", "INVALID", "Календарные дни, не меньше 1")));
+        }
+        return new ConstructionTerms(capex, days);
     }
 
     private void cancelOtherOpenStages(Request request, RequestStage completed,
@@ -580,5 +776,9 @@ public class StageService {
         payload.put("stageType", stage.getType().name());
         auditService.record(actor, request.getCompanyId(), request.getId(), action,
                 "STAGE", stage.getId(), null, stage.getStatus().name(), comment, payload);
+    }
+
+    /** Проверенные CAPEX и срок стройки из результата ТВ (T06). */
+    private record ConstructionTerms(BigDecimal capex, int days) {
     }
 }
