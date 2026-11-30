@@ -58,6 +58,14 @@ public abstract class WeekThreeApiSupport extends WeekTwoApiSupport {
         return jdbc.queryForObject("select version from request_stage where id = ?", Long.class, stageId);
     }
 
+    /** Взять этап из очереди под активной ролью; версия читается из БД. */
+    protected long claimAs(UUID stageId, String token, Role role) {
+        ApiResponse claimed = post("/internal/v1/stages/" + stageId + "/claim", token, role,
+                Map.of("version", stageVersion(stageId)));
+        assertStatus(claimed, 200);
+        return number(claimed.body().get("version"));
+    }
+
     protected UUID stageId(Flow flow, String type) {
         return jdbc.queryForObject(
                 "select id from request_stage where request_id = ? and type = ? "

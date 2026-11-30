@@ -91,6 +91,7 @@ public class StageService {
     private final RoutingService routingService;
     private final RoutingParametersFactory routingParametersFactory;
     private final StageViewMapper stageViewMapper;
+    private final RouteRebuildService routeRebuildService;
     private final Clock clock;
 
     public StageService(RequestStageRepository stageRepository,
@@ -106,6 +107,7 @@ public class StageService {
                         RoutingService routingService,
                         RoutingParametersFactory routingParametersFactory,
                         StageViewMapper stageViewMapper,
+                        @org.springframework.context.annotation.Lazy RouteRebuildService routeRebuildService,
                         Clock clock) {
         this.stageRepository = stageRepository;
         this.requestRepository = requestRepository;
@@ -120,6 +122,7 @@ public class StageService {
         this.routingService = routingService;
         this.routingParametersFactory = routingParametersFactory;
         this.stageViewMapper = stageViewMapper;
+        this.routeRebuildService = routeRebuildService;
         this.clock = clock;
     }
 
@@ -252,9 +255,12 @@ public class StageService {
         Request request = loadRequest(stage);
         requireStageVersion(stage, payload.getVersion());
 
+        if (stage.getType() == RequestStageType.RECHECK_TECH) {
+            return recheckResult(stage, request, actor, payload);
+        }
         if (stage.getType() != RequestStageType.TECH_CHECK) {
             throw ApiException.illegalTransition(
-                    "Результат ТВ вносится только на этапе TECH_CHECK; повторная проверка — неделя 3");
+                    "Результат ТВ вносится только на этапе TECH_CHECK или RECHECK_TECH");
         }
         if (stage.getStatus() != RequestStageStatus.IN_PROGRESS
                 || !actor.id().equals(stage.getAssigneeId())) {
@@ -283,6 +289,131 @@ public class StageService {
         return acceptByTechResult(stage, request, actor, result, construction, now);
     }
 
+    /**
+     * T15b: результат повторной ТВ. Без смены условий заявка возвращается в
+     * {@code IN_EXECUTION} с тем же этапом исполнения и снятой паузой
+     * {@code RECHECK_TECH}; при смене условий маршрут пересобирается, решения
+     * согласующих сохраняются по scope_hash, а новое подписание создаётся заново.
+     * «Нет» на повторной ТВ — не отклонение: заявка остаётся в {@code TECH_CHECK}
+     * до запроса на отмену (docs/system/status-model.md, T15b).
+     */
+    private StageView recheckResult(RequestStage stage, Request request, CurrentUser actor,
+                                    TechResultPayload payload) {
+        if (stage.getStatus() != RequestStageStatus.IN_PROGRESS
+                || !actor.id().equals(stage.getAssigneeId())) {
+            throw stageAlreadyDecided(stage);
+        }
+        if (request.getStatus() != RequestStatus.TECH_CHECK) {
+            throw ApiException.illegalTransition("Заявка не находится на проверке ТВ");
+        }
+        com.b2borderflow.core.api.model.TechResult requested = payload.getResult();
+        if (requested == null) {
+            throw ApiException.validation("Укажите результат ТВ",
+                    List.of(new Violation("result", "REQUIRED", "Результат обязателен")));
+        }
+        com.b2borderflow.core.request.TechResult result =
+                com.b2borderflow.core.request.TechResult.valueOf(requested.name());
+        OffsetDateTime now = OffsetDateTime.now(clock);
+        if (result == com.b2borderflow.core.request.TechResult.NONE) {
+            request.setTechResult(com.b2borderflow.core.request.TechResult.NONE.name());
+            requestRepository.saveAndFlush(request);
+            finishStage(stage, RequestStageStatus.DONE, now);
+            auditRecheck(actor, request, stage, "T15b", result, false, null);
+            return stageViewMapper.toView(stage, request.getNumber(), false);
+        }
+
+        ConstructionTerms construction = result == com.b2borderflow.core.request.TechResult.WITH_CONSTRUCTION
+                ? requireConstructionTerms(payload)
+                : null;
+        ServiceOffer offer = request.getSelectedOfferId() == null
+                ? null
+                : serviceOfferRepository.findById(request.getSelectedOfferId()).orElse(null);
+        java.util.Map<String, Object> snapshot = request.getRouteSnapshot();
+        request.setTechResult(result.name());
+        if (construction != null) {
+            request.setCapex(construction.capex());
+            request.setConstructionDays(construction.days());
+        }
+        RoutePlan newPlan = finalRoute(request);
+        boolean changed = snapshot == null
+                || !RoutePlan.fromSnapshot(snapshot).equals(newPlan)
+                || RouteSnapshots.parametersChanged(snapshot, request, offer);
+        if (!changed) {
+            String previousStatus = request.getStatus().name();
+            request.setStatus(RequestStatus.IN_EXECUTION);
+            request.setStatusChangedAt(now);
+            requestRepository.saveAndFlush(request);
+            finishStage(stage, RequestStageStatus.DONE, now);
+            slaTimerService.resumePauses(request.getId(),
+                    com.b2borderflow.core.sla.PauseReasonCode.RECHECK_TECH);
+            auditRecheck(actor, request, stage, "T15b", result, false, previousStatus);
+            notificationService.notifyAuthorAndManager(request, NotificationEvent.STATUS_CHANGED,
+                    Map.of("status", RequestStatus.IN_EXECUTION.name()));
+            return stageViewMapper.toView(stage, request.getNumber(), false);
+        }
+
+        String previousStatus = request.getStatus().name();
+        // Новые условия подписываются заново: отметка «договор отправлен» сбрасывается.
+        request.setContractSentAt(null);
+        RouteRebuildService.RebuildResult rebuilt =
+                routeRebuildService.rebuild(request, offer, actor.id(), now);
+        finishStage(stage, RequestStageStatus.DONE, now);
+        supersedeSigningStage(request, now);
+
+        request.setStatus(rebuilt.approvalsRequired() ? RequestStatus.IN_APPROVAL
+                : RequestStatus.CONTRACT_SIGNING);
+        request.setStatusChangedAt(now);
+        requestRepository.saveAndFlush(request);
+        if (request.getStatus() == RequestStatus.IN_APPROVAL) {
+            resolveApprovalWave(request, now);
+        }
+        if (request.getStatus() == RequestStatus.CONTRACT_SIGNING
+                && findActiveStage(request.getId(), RequestStageType.CONTRACT_SIGNING).isEmpty()) {
+            createStage(request, RequestStageType.CONTRACT_SIGNING, null, request.getManagerId(),
+                    RequestStageStatus.IN_PROGRESS, List.of());
+        }
+
+        auditRecheck(actor, request, stage, "T15b", result, true, previousStatus);
+        auditService.record(actor, request.getCompanyId(), request.getId(),
+                AuditAction.REQUEST_STATUS_CHANGED, "REQUEST", request.getId(),
+                previousStatus, request.getStatus().name(), null,
+                Map.of("transition", "T15b",
+                        "routeVersion", request.getRouteVersion(),
+                        "rebuilt", true));
+        notificationService.notifyAuthorAndManager(request, NotificationEvent.STATUS_CHANGED,
+                Map.of("status", request.getStatus().name()));
+        return stageViewMapper.toView(stage, request.getNumber(), false);
+    }
+
+    private void supersedeSigningStage(Request request, OffsetDateTime now) {
+        for (RequestStage candidate : stageRepository.findByRequestIdOrderByCreatedAtAsc(request.getId())) {
+            if (candidate.getType() == RequestStageType.CONTRACT_SIGNING
+                    && (candidate.getStatus() == RequestStageStatus.DONE
+                    || candidate.getStatus() == RequestStageStatus.IN_PROGRESS
+                    || candidate.getStatus() == RequestStageStatus.QUEUED)) {
+                candidate.setStatus(RequestStageStatus.SUPERSEDED);
+                candidate.setFinishedAt(now);
+                stageRepository.saveAndFlush(candidate);
+                slaTimerService.stopStageTimer(candidate);
+            }
+        }
+    }
+
+    private void auditRecheck(CurrentUser actor, Request request, RequestStage stage,
+                              String transition, com.b2borderflow.core.request.TechResult result,
+                              boolean rebuilt, String previousStatus) {
+        Map<String, Object> details = new HashMap<>();
+        details.put("transition", transition);
+        details.put("result", result.name());
+        details.put("rebuilt", rebuilt);
+        details.put("stageId", stage.getId().toString());
+        if (previousStatus != null) {
+            details.put("previousStatus", previousStatus);
+        }
+        auditStage(actor, request, stage, AuditAction.REQUEST_TECH_RECHECK_FINISHED,
+                null, details);
+    }
+
     @Transactional
     public StageView complete(UUID stageId, long expectedVersion) {
         CurrentUser actor = currentUserProvider.current();
@@ -293,15 +424,18 @@ public class StageService {
         requireStageVersion(stage, expectedVersion);
 
         if (stage.getType() != RequestStageType.INSTALLATION
-                && stage.getType() != RequestStageType.CONSTRUCTION) {
+                && stage.getType() != RequestStageType.CONSTRUCTION
+                && stage.getType() != RequestStageType.REMEDIATION) {
             throw ApiException.illegalTransition(
-                    "Завершить командой complete можно только этап монтажа или стройки");
+                    "Завершить командой complete можно этап монтажа, стройки или устранения замечаний");
         }
         if (stage.getStatus() != RequestStageStatus.IN_PROGRESS
                 || !actor.id().equals(stage.getAssigneeId())) {
             throw stageAlreadyDecided(stage);
         }
-        if (request.getStatus() != RequestStatus.IN_EXECUTION) {
+        if (request.getStatus() != RequestStatus.IN_EXECUTION
+                && !(stage.getType() == RequestStageType.REMEDIATION
+                && request.getStatus() == RequestStatus.ACTIVATED)) {
             throw ApiException.illegalTransition("Заявка не находится в исполнении");
         }
 
@@ -309,6 +443,12 @@ public class StageService {
         RequestStage finished = finishStage(stage, RequestStageStatus.DONE, now);
         auditStage(actor, request, finished, AuditAction.STAGE_COMPLETED,
                 "Этап исполнения завершён", null);
+
+        if (stage.getType() == RequestStageType.REMEDIATION) {
+            // T17: после устранения замечаний менеджер повторно отправляет акт,
+            // и срок приёмки запускается заново (status-model.md, 6.1.2).
+            return stageViewMapper.toView(finished, request.getNumber(), false);
+        }
 
         RequestStageType next = stage.getType() == RequestStageType.CONSTRUCTION
                 ? RequestStageType.INSTALLATION
