@@ -351,6 +351,48 @@ export interface CommercialTermsPayload {
   version: number;
 }
 
+/**
+ * Правка данных в доработке (T09, T09b, T12): переданные поля заменяются, непереданные остаются прежними.
+ * null — явная очистка поля (JSON Merge Patch, RFC 7396; предложение для контракта ядра).
+ */
+export interface UpdateRequestDataPayload extends Omit<RequestPayload, 'desiredDate' | 'contactName' | 'contactPhone'> {
+  version: number;
+  desiredDate?: string | null;
+  contactName?: string | null;
+  contactPhone?: string | null;
+  tariffType?: TariffType;
+  /** Проценты строкой с двумя знаками; обязательна при INDIVIDUAL, null снимает скидку. */
+  discountPercent?: string | null;
+  /** Скорость в предложении услуги. */
+  speedMbps?: number;
+  contractType?: ContractType;
+}
+
+/** Возврат с проверки ТВ (T09b): что исправить. */
+export interface StageReturnPayload {
+  comment: string;
+  version: number;
+}
+
+export type RevisionReason = 'SUBMIT' | 'REWORK' | 'RECALC' | 'RECHECK';
+
+/** Одно изменившееся поле между соседними ревизиями. */
+export interface RevisionChange {
+  field: string;
+  previousValue?: string;
+  newValue?: string;
+}
+
+export interface RequestRevisionView {
+  id: string;
+  revisionNo: number;
+  reason: RevisionReason;
+  createdBy?: string;
+  createdAt: string;
+  params?: Record<string, unknown>;
+  changes: RevisionChange[];
+}
+
 export interface ContractConcludedPayload {
   contractNumber: string;
   /** Дата подписания YYYY-MM-DD, не позже сегодняшней. */
