@@ -1,6 +1,7 @@
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
+import { queryKeys } from './api/endpoints';
 import type { RequestRevisionView, RequestView, Role, StageView, UserView } from './api/types';
 import { sessionStore } from './session/storage';
 import { texts } from './texts/ru';
@@ -82,6 +83,10 @@ const returnEntry = {
 };
 const bodyOf = (init: RequestInit) => JSON.parse(String(init.body));
 
+let rendered: ReturnType<typeof renderApp>;
+/** Кэш запросов открытой карточки: чтобы показать обновление, пришедшее само. */
+const client = () => rendered.queryClient;
+
 function open(role: Role, user: UserView, view: RequestView, extra: Parameters<typeof mockApi>[0] = {}) {
   sessionStore.setToken('jwt', 28800);
   sessionStore.setActiveRole(role);
@@ -93,7 +98,7 @@ function open(role: Role, user: UserView, view: RequestView, extra: Parameters<t
     'GET /requests/r-1/revisions': () => jsonResponse(200, page([])),
     ...extra,
   });
-  renderApp('/requests/r-1');
+  rendered = renderApp('/requests/r-1');
   return fetchMock;
 }
 
@@ -338,6 +343,71 @@ describe('Доработка у менеджера', () => {
     await user.click(within(conflict).getByTestId('action-take-theirs'));
     expect(screen.getByTestId('rework-address')).toHaveValue('чужой адрес');
     expect(screen.queryByTestId('rework-conflicts')).not.toBeInTheDocument();
+    expect(screen.getByTestId('action-resubmit')).toBeEnabled();
+  });
+
+  it('неразрешённый конфликт остаётся после второго обновления карточки', async () => {
+    let current = request();
+    const fetchMock = open('SALES_MANAGER', manager, current, {
+      'GET /requests/r-1': () => jsonResponse(200, current),
+      'PATCH /requests/r-1/data': () => jsonResponse(409, { code: 'VERSION_CONFLICT', retryable: false }),
+    });
+    const user = userEvent.setup();
+    const address = await screen.findByTestId('rework-address');
+    await user.clear(address);
+    await user.type(address, 'мой адрес');
+    current = request({ version: 9, address: 'чужой адрес' });
+    await user.click(screen.getByTestId('action-save-data'));
+    await screen.findByTestId('rework-conflict-address');
+
+    // Версия 10 меняет только имя контакта: адрес менеджер ещё не выбрал
+    current = request({ version: 10, address: 'чужой адрес', contactName: 'Пётр Новый' });
+    await act(() => client().invalidateQueries({ queryKey: queryKeys.request('r-1') }));
+    await waitFor(() => expect(screen.getByTestId('rework-contact-name')).toHaveValue('Пётр Новый'));
+    expect(screen.getByTestId('rework-conflict-address')).toHaveTextContent(
+      'Адрес: в заявке «чужой адрес», у вас «мой адрес»',
+    );
+    expect(screen.getByTestId('action-save-data')).toBeDisabled();
+    expect(screen.getByTestId('action-resubmit')).toBeDisabled();
+
+    // Версия 11 меняет сам спорный адрес: показывается свежее значение
+    current = request({ version: 11, address: 'третий адрес', contactName: 'Пётр Новый' });
+    await act(() => client().invalidateQueries({ queryKey: queryKeys.request('r-1') }));
+    await waitFor(() =>
+      expect(screen.getByTestId('rework-conflict-address')).toHaveTextContent(
+        'Адрес: в заявке «третий адрес», у вас «мой адрес»',
+      ),
+    );
+
+    await user.click(screen.getByTestId('action-keep-mine'));
+    expect(screen.queryByTestId('rework-conflicts')).not.toBeInTheDocument();
+    // После выбора обновление другого поля конфликт не возвращает
+    current = request({ version: 12, address: 'третий адрес', contactName: 'Ольга Другая' });
+    await act(() => client().invalidateQueries({ queryKey: queryKeys.request('r-1') }));
+    await waitFor(() => expect(screen.getByTestId('rework-contact-name')).toHaveValue('Ольга Другая'));
+    expect(screen.queryByTestId('rework-conflicts')).not.toBeInTheDocument();
+    await user.click(screen.getByTestId('action-save-data'));
+    await waitFor(() => expect(calls(fetchMock, 'PATCH', '/data')).toHaveLength(2));
+    expect(bodyOf(calls(fetchMock, 'PATCH', '/data')[1]![1]!)).toMatchObject({ address: 'мой адрес', version: 12 });
+  });
+
+  it('конфликт снимается сам, если в заявке появилось то же значение', async () => {
+    let current = request();
+    open('SALES_MANAGER', manager, current, {
+      'GET /requests/r-1': () => jsonResponse(200, current),
+      'PATCH /requests/r-1/data': () => jsonResponse(409, { code: 'VERSION_CONFLICT', retryable: false }),
+    });
+    const user = userEvent.setup();
+    const address = await screen.findByTestId('rework-address');
+    await user.clear(address);
+    await user.type(address, 'мой адрес');
+    current = request({ version: 9, address: 'чужой адрес' });
+    await user.click(screen.getByTestId('action-save-data'));
+    await screen.findByTestId('rework-conflict-address');
+
+    current = request({ version: 10, address: 'мой адрес' });
+    await act(() => client().invalidateQueries({ queryKey: queryKeys.request('r-1') }));
+    await waitFor(() => expect(screen.queryByTestId('rework-conflicts')).not.toBeInTheDocument());
     expect(screen.getByTestId('action-resubmit')).toBeEnabled();
   });
 

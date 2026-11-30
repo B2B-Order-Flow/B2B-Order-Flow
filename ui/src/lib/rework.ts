@@ -11,19 +11,25 @@ export interface FieldConflict<F> {
  * Трёхстороннее слияние формы. base — что было сохранено, когда пользователь начал правку, mine — его
  * форма, theirs — свежие данные сервера. Нетронутые поля обновляются, правки пользователя остаются,
  * поле, изменённое с обеих сторон по-разному, попадает в конфликты (в форме остаётся своё значение).
+ * pending — конфликты, по которым пользователь ещё не выбрал: они остаются и при следующих обновлениях
+ * карточки (чужое значение уже стало базой, поэтому само сравнение их не увидит) и берут свежее значение.
  */
 export function mergeForm<F extends { [K in keyof F]: string }>(
   base: F,
   mine: F,
   theirs: F,
+  pending: FieldConflict<F>[] = [],
 ): { form: F; conflicts: FieldConflict<F>[] } {
   const form = { ...mine };
   const conflicts: FieldConflict<F>[] = [];
+  const unresolved = new Set(pending.map((item) => item.field));
   for (const key of Object.keys(theirs) as (keyof F)[]) {
     const own = mine[key].trim();
     const before = base[key].trim();
     const fresh = theirs[key].trim();
-    if (own === before) form[key] = theirs[key];
+    if (unresolved.has(key)) {
+      if (fresh !== own) conflicts.push({ field: key, theirs: theirs[key] });
+    } else if (own === before) form[key] = theirs[key];
     else if (fresh !== before && fresh !== own) conflicts.push({ field: key, theirs: theirs[key] });
   }
   return { form, conflicts };

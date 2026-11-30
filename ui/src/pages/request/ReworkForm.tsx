@@ -180,7 +180,7 @@ function ReworkForm({ request }: { request: RequestView }) {
   // пользователя остаются, расхождения с обеих сторон показываются и блокируют отправку до выбора.
   if (request.version !== baseVersion) {
     const theirs = initialForm(request);
-    const merged = mergeForm(saved, form, theirs);
+    const merged = mergeForm(saved, form, theirs, conflicts);
     setBaseVersion(request.version);
     setForm(merged.form);
     setSaved(theirs);
