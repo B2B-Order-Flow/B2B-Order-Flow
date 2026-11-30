@@ -81,7 +81,8 @@ public class RouteRebuildService {
             // Маршрут ещё не фиксировался: считаем, что любая правка может его изменить.
             return true;
         }
-        return !RoutePlan.fromSnapshot(snapshot).equals(plan);
+        return !RoutePlan.fromSnapshot(snapshot).equals(plan)
+                || RouteSnapshots.parametersChanged(snapshot, request, offer);
     }
 
     /**
@@ -96,37 +97,46 @@ public class RouteRebuildService {
         RoutePlan newPlan = planFor(request, offer);
 
         request.setRouteVersion(newVersion);
-        request.setRouteSnapshot(newPlan.toSnapshot());
+        request.setRouteSnapshot(RouteSnapshots.withParameters(newPlan, request, offer));
         request.setRequestClass(newPlan.requestClass().name());
 
         List<RequestStage> stages = stageRepository.findByRequestIdOrderByCreatedAtAsc(request.getId());
         Map<RequestStageType, RequestStage> latestByType = latestByType(stages);
         Set<RequestStageType> needNew = EnumSet.noneOf(RequestStageType.class);
+        // До результата ТВ окончательный маршрут не построен: согласования появятся
+        // на T06, поэтому пересборка здесь только переносит этап ТВ на новую версию.
+        boolean approvalPhase = request.getTechResult() != null;
 
-        for (ApprovalType type : newPlan.approvalTypes()) {
-            RequestStageType stageType = approvalStageType(type);
-            RequestStage latest = latestByType.get(stageType);
-            ApprovalDecision active = latest == null
-                    ? null
-                    : decisionRepository.findFirstByStageIdAndSupersededAtIsNullOrderByDecidedAtDesc(
-                            latest.getId()).orElse(null);
-            if (active != null && active.getDecision() == ApprovalDecisionValue.APPROVE) {
-                Map<String, Object> scope = approvalScope.snapshot(request, offer, type,
-                        profileDecisionIds(stages));
-                if (approvalScope.hash(scope).equals(active.getScopeHash())) {
-                    continue;
+        if (approvalPhase) {
+            for (ApprovalType type : newPlan.approvalTypes()) {
+                RequestStageType stageType = approvalStageType(type);
+                RequestStage latest = latestByType.get(stageType);
+                ApprovalDecision active = latest == null
+                        ? null
+                        : decisionRepository.findFirstByStageIdAndSupersededAtIsNullOrderByDecidedAtDesc(
+                                latest.getId()).orElse(null);
+                if (active != null && active.getDecision() == ApprovalDecisionValue.APPROVE) {
+                    Map<String, Object> scope = approvalScope.snapshot(request, offer, type,
+                            profileDecisionIds(stages));
+                    if (approvalScope.hash(scope).equals(active.getScopeHash())) {
+                        continue;
+                    }
+                    active.setSupersededAt(now);
+                    decisionRepository.saveAndFlush(active);
+                    needNew.add(stageType);
+                } else if (latest == null
+                        || !(OPEN_STATUSES.contains(latest.getStatus())
+                        || latest.getStatus() == RequestStageStatus.DONE)) {
+                    needNew.add(stageType);
                 }
-                active.setSupersededAt(now);
-                decisionRepository.saveAndFlush(active);
-                needNew.add(stageType);
-            } else if (latest == null
-                    || !(OPEN_STATUSES.contains(latest.getStatus())
-                    || latest.getStatus() == RequestStageStatus.DONE)) {
-                needNew.add(stageType);
             }
         }
 
         for (RequestStage stage : latestByType.values()) {
+            if (!approvalPhase) {
+                moveToVersion(stage, newVersion, now);
+                continue;
+            }
             if (stage.getType().isApproval() && !newPlan.requires(approvalType(stage.getType()))) {
                 if (OPEN_STATUSES.contains(stage.getStatus())) {
                     cancel(stage, now);
@@ -142,19 +152,21 @@ public class RouteRebuildService {
             moveToVersion(stage, newVersion, now);
         }
 
-        for (ApprovalType type : newPlan.approvalTypes()) {
-            RequestStageType stageType = approvalStageType(type);
-            if (!needNew.contains(stageType)) {
-                continue;
+        if (approvalPhase) {
+            for (ApprovalType type : newPlan.approvalTypes()) {
+                RequestStageType stageType = approvalStageType(type);
+                if (!needNew.contains(stageType)) {
+                    continue;
+                }
+                if (type == ApprovalType.MANAGEMENT && !newPlan.wave1().isEmpty()
+                        && hasOpenWave1(stages, newVersion)) {
+                    // Управленческое создаст resolveApprovalWave после завершения волны 1.
+                    continue;
+                }
+                stageService.createStage(request, stageType, approvalQueueRole(type), null,
+                        RequestStageStatus.QUEUED,
+                        newPlan.rulesFor(type).stream().map(rule -> rule.code()).toList());
             }
-            if (type == ApprovalType.MANAGEMENT && !newPlan.wave1().isEmpty()
-                    && hasOpenWave1(stages, newVersion)) {
-                // Управленческое создаст resolveApprovalWave после завершения волны 1.
-                continue;
-            }
-            stageService.createStage(request, stageType, approvalQueueRole(type), null,
-                    RequestStageStatus.QUEUED,
-                    newPlan.rulesFor(type).stream().map(rule -> rule.code()).toList());
         }
 
         boolean approvalsRequired = newPlan.requiresApprovals();

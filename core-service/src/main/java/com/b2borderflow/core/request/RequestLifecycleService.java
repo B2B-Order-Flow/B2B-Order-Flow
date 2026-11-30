@@ -130,7 +130,7 @@ public class RequestLifecycleService {
         request.setRouteVersion(request.getRouteVersion() + 1);
         // Предварительный маршрут фиксируется, чтобы пересборка на T10 могла сравнить
         // правила до и после доработки (routing-rules.md, 6.1 и 7).
-        request.setRouteSnapshot(route.toSnapshot());
+        request.setRouteSnapshot(RouteSnapshots.withParameters(route, request, offer));
         request.setRequestClass(route.requestClass().name());
         requestRepository.saveAndFlush(request);
 
