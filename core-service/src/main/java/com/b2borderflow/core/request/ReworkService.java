@@ -269,7 +269,7 @@ public class ReworkService {
         if (returnedTech.isPresent()) {
             resumeStage(returnedTech.get(), request);
             request.setStatus(RequestStatus.TECH_CHECK);
-        } else if (returnedApproval.isPresent() || requestHasApprovals(request)) {
+        } else if (returnedApproval.isPresent() || hasOpenApprovals(request)) {
             resumeReturnedApprovals(request);
             if (signing.isPresent()) {
                 cancelStage(signing.get(), now);
@@ -338,11 +338,12 @@ public class ReworkService {
         slaTimerService.stopStageTimer(stage);
     }
 
-    private boolean requestHasApprovals(Request request) {
+    private boolean hasOpenApprovals(Request request) {
         return stageRepository.findByRequestIdAndRouteVersionOrderByCreatedAtAsc(
                         request.getId(), request.getRouteVersion())
                 .stream()
-                .anyMatch(stage -> stage.getType().isApproval());
+                .filter(stage -> stage.getType().isApproval())
+                .anyMatch(stage -> OPEN_STATUSES.contains(stage.getStatus()));
     }
 
     // --- чтение ---
