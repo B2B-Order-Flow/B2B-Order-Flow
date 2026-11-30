@@ -472,7 +472,10 @@ public class StageService {
         RoutePlan finalRoute = finalRoute(request);
         // T06 фиксирует окончательный маршрут: вторая волна должна читать его снимок,
         // а не пересчитывать пороги из routing_config (routing-rules.md, 4 и 6.1).
-        request.setRouteSnapshot(finalRoute.toSnapshot());
+        ServiceOffer offer = request.getSelectedOfferId() == null
+                ? null
+                : serviceOfferRepository.findById(request.getSelectedOfferId()).orElse(null);
+        request.setRouteSnapshot(RouteSnapshots.withParameters(finalRoute, request, offer));
         boolean approvals = finalRoute.requiresApprovals();
 
         String previousStatus = request.getStatus().name();

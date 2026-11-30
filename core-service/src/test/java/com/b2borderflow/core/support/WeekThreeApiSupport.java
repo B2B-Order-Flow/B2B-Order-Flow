@@ -29,8 +29,7 @@ public abstract class WeekThreeApiSupport extends WeekTwoApiSupport {
     }
 
     protected ApiResponse decide(UUID stageId, String token, Role role, String decision,
-                                 long version, String comment, String reasonCode) {
-        Map<String, Object> body = new java.util.LinkedHashMap<>();
+                                 long version, String comment, String reasonCode) {        Map<String, Object> body = new java.util.LinkedHashMap<>();
         body.put("decision", decision);
         body.put("version", version);
         if (comment != null) {
@@ -44,6 +43,15 @@ public abstract class WeekThreeApiSupport extends WeekTwoApiSupport {
 
     protected ApiResponse approve(UUID stageId, String token, Role role, long version) {
         return decide(stageId, token, role, "APPROVE", version, null, null);
+    }
+
+    protected ApiResponse patch(String path, String token, Role role, Object body) {
+        return request(org.springframework.http.HttpMethod.PATCH, path,
+                authorizedHeaders(token, role), body);
+    }
+
+    protected long requestVersion(Flow flow) {
+        return number(card(flow).body().get("version"));
     }
 
     protected long stageVersion(UUID stageId) {
