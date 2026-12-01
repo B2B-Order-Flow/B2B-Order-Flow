@@ -557,13 +557,13 @@
 
 | Ситуация | Роль | Действия |
 |---|---|---|
-| Отмена клиента, уровень 2 | Менеджер заявки | Затраты по позициям (сумма считается по позициям); «Изменить расчёт затрат» — сбрасывает подтверждение |
+| Отмена клиента, уровень 2 | Менеджер заявки | Затраты по позициям (сумма считается по позициям; каждая позиция и общая сумма — не больше 999 999 999 999,99 ₽); «Изменить расчёт затрат» — сбрасывает подтверждение |
 | Сумма зафиксирована, не подтверждена | Финансовый контролёр | «Подтвердить сумму», «Вернуть менеджеру» (комментарий обязателен) |
 | Отмена клиента | Клиент | «Отозвать запрос»; когда условия готовы — «Принять условия отмены» |
 | Отмена оператора | Руководитель B2B | «Утвердить отмену», «Отклонить отмену» (комментарий обязателен) |
 | Отмена оператора утверждена | Клиент | «Принять условия отмены», «Отказаться от отмены» (комментарий обязателен) |
 | Отмена оператора | Менеджер заявки | «Отозвать запрос» |
-| Причина «Подключение невозможно» (EC-22) | Клиент, руководитель B2B | Клиент может возразить и до утверждения: заявка остаётся на рассмотрении. Руководитель может утвердить отмену и после возражения (T21b) |
+| Причина «Подключение невозможно» (EC-22) | Клиент, руководитель B2B | Клиент может возразить и до утверждения: заявка остаётся на рассмотрении. Руководитель отменяет заявку без согласия клиента (T21b) отдельной кнопкой «Отменить без согласия клиента» только после отказа клиента или истечения срока ответа: доступность отдаёт ядро признаком `unilateralAvailable` (предложение для контракта). До этого — обычное утверждение условий (T21); если признака в ответе нет, обеих кнопок нет |
 
 Действия над запросом передают версию запроса на отмену, а не заявки.
 
@@ -671,7 +671,7 @@
 | UI-12 Мои задачи | `my-tasks-page`, `my-tasks-table`, `my-tasks-row-<номер>`, `action-open` |
 | UI-08 Согласование | `approval-decision`, `decision-option-<APPROVE / RETURN / REJECT>`, `decision-reason`, `decision-comment`, `action-decision`, `action-decision-confirm`, `approval-terms`, `approval-self`; взять этап — `action-claim` |
 | UI-08 Доработка | возврат ТВ — `action-tech-return`, `tech-return-comment`, `action-tech-return-confirm`; менеджер — `rework-reason`, `rework-reason-item`, `rework-conflicts`, `rework-conflict-<поле>`, `action-keep-mine`, `action-take-theirs`, `rework-form`, `rework-address`, `rework-speed`, `rework-date`, `rework-contact-name`, `rework-contact-phone`, `rework-tariff-<STANDARD / INDIVIDUAL>`, `rework-discount`, `rework-contract`, `action-save-data`, `action-resubmit`; ревизии — `request-card-revisions`, `revision-<номер>`, `revision-change` |
-| UI-08 Отмена | `action-cancel`, `cancel-dialog`, `cancel-explanation`, `cancel-method-<UNILATERAL / AGREEMENT>`, `cancel-reason`, `cancel-comment`, `action-cancel-confirm`; блок — `request-card-cancellation` (атрибут `data-state` — статус запроса), `cancellation-step`, `cancellation-amount`, `cancellation-breakdown`; затраты — `cancellation-costs`, `cost-description-<N>`, `cost-amount-<N>`, `cost-remove-<N>` (N с 0), `cost-add`, `cost-total`, `cost-comment`, `action-cancellation-costs`, `action-cancellation-edit-costs`; решения — `action-cancellation-<confirm / return / approve / reject / accept / withdraw>` и то же с `-confirm` в окне, `cancellation-comment` |
+| UI-08 Отмена | `action-cancel`, `cancel-dialog`, `cancel-explanation`, `cancel-method-<UNILATERAL / AGREEMENT>`, `cancel-reason`, `cancel-comment`, `action-cancel-confirm`; блок — `request-card-cancellation` (атрибут `data-state` — статус запроса), `cancellation-step`, `cancellation-amount`, `cancellation-breakdown`; затраты — `cancellation-costs`, `cost-description-<N>`, `cost-amount-<N>`, `cost-remove-<N>` (N с 0), `cost-add`, `cost-total`, `cost-comment`, `action-cancellation-costs`, `action-cancellation-edit-costs`; решения — `action-cancellation-<confirm / return / approve / approve-unilateral / reject / accept / withdraw>` и то же с `-confirm` в окне, `cancellation-comment` |
 | UI-08 Отклонения от пути | `action-problem`, `problem-option-<NO_ACCESS / CONNECTION_IMPOSSIBLE>`, `problem-comment`, `action-problem-confirm`; претензия — `action-defect-claim`, `defect-reason`, `action-defect-claim-confirm`; изменение условий — `action-contract-change`, `contract-change-comment`, `action-contract-change-confirm`; устранение замечаний — `action-claim`, `action-complete` |
 | UI-14 Уведомления | колокольчик — `notifications-bell`, `notifications-badge`, `notifications-popover`, `notifications-menu-row-<id>`, `notifications-all`; экран — `notifications-page`, `notifications-row-<id>` (атрибут `data-state`: `unread` / `read`), `notifications-page-number`; `action-read`, `action-read-all` |
 
