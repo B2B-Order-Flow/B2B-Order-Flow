@@ -1,12 +1,32 @@
+import json
 from json import loads
+from pathlib import Path
+from urllib.parse import parse_qsl
 
 import httpx
 import pytest
+import yaml
 from httpx import ASGITransport
 
 from app.config import Settings
 from app.core_client import CoreClient
 from app.main import app, get_core_client
+
+
+def test_external_request_status_matches_core_contract():
+    root = Path(__file__).parents[2]
+    external = yaml.safe_load((root / "bff-gateway/openapi/external-api.yaml").read_text(encoding="utf-8"))
+    core = yaml.safe_load((root / "core-service/src/main/resources/openapi/core-api.yaml").read_text(encoding="utf-8"))
+    external_status = external["components"]["schemas"]["RequestStatus"]["enum"]
+    core_status = core["components"]["schemas"]["RequestStatus"]["enum"]
+    assert external_status == core_status
+
+    archive = external["paths"]["/api/v1/archive/requests"]["get"]
+    status = next(parameter for parameter in archive["parameters"] if parameter.get("name") == "status")
+    assert status["style"] == "form"
+    assert status["explode"] is True
+    assert status["schema"]["type"] == "array"
+    assert status["schema"]["items"]["$ref"] == "#/components/schemas/RequestStatus"
 
 
 @pytest.fixture
@@ -219,11 +239,205 @@ async def test_extend_pause_validates_contract_body():
 
 
 @pytest.mark.asyncio
-async def test_removed_week_three_routes_are_not_available():
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as api:
-        response = await api.get("/api/v1/requests/request-1/offers")
-        decision = await api.post("/api/v1/stages/stage-1/decision", json={"version": 1})
+async def test_week_three_stage_decision_is_proxied():
+    captured: dict[str, object] = {}
 
-    assert response.status_code == 404
-    assert decision.status_code == 404
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["path"] = request.url.path
+        captured["body"] = request.content
+        return httpx.Response(200, json={"ok": True})
+
+    async def override() -> CoreClient:
+        return CoreClient(
+            Settings(core_url="http://core.test", internal_token="test-token"),
+            transport=httpx.MockTransport(handler),
+        )
+
+    app.dependency_overrides[get_core_client] = override
+    try:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as api:
+            response = await api.post(
+                "/api/v1/stages/stage-1/decision",
+                json={"decision": "APPROVE", "version": 1},
+            )
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 200
+    assert captured["path"] == "/internal/v1/stages/stage-1/decision"
+    assert b'"decision":"APPROVE"' in captured["body"]
+
+
+@pytest.mark.asyncio
+async def test_week_three_patch_and_payloads_match_core_contract():
+    captured: list[tuple[str, str, bytes]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append((request.method, request.url.path, request.content))
+        return httpx.Response(200, json={"ok": True})
+
+    async def override() -> CoreClient:
+        return CoreClient(
+            Settings(core_url="http://core.test", internal_token="test-token"),
+            transport=httpx.MockTransport(handler),
+        )
+
+    app.dependency_overrides[get_core_client] = override
+    try:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as api:
+            data = await api.patch(
+                "/api/v1/requests/request-1/data",
+                json={"discountPercent": None, "version": 2},
+            )
+            data_omitted = await api.patch(
+                "/api/v1/requests/request-1/data",
+                json={"contactName": "Updated", "version": 3},
+            )
+            problem = await api.post(
+                "/api/v1/stages/stage-1/problem",
+                json={"problem": "NO_ACCESS", "comment": "Access is unavailable", "version": 4},
+            )
+            claim = await api.post(
+                "/api/v1/requests/request-1/defect-claim",
+                json={"reason": "Service defect", "version": 5},
+            )
+    finally:
+        app.dependency_overrides.clear()
+
+    assert data.status_code == 200
+    assert data_omitted.status_code == 200
+    assert problem.status_code == 200
+    assert claim.status_code == 200
+    assert [method for method, _, _ in captured] == ["PATCH", "PATCH", "POST", "POST"]
+    assert captured[0][1] == "/internal/v1/requests/request-1/data"
+    assert json.loads(captured[0][2]) == {"discountPercent": None, "version": 2}
+    assert json.loads(captured[1][2]) == {"contactName": "Updated", "version": 3}
+    assert b'"discountPercent":null' in captured[0][2]
+    assert b'"discountPercent"' not in captured[1][2]
+    assert b'"problem":"NO_ACCESS"' in captured[2][2]
+    assert b'"reason":"Service defect"' in captured[3][2]
+
+
+@pytest.mark.asyncio
+async def test_week_three_cancellation_costs_and_pdf_export_contract():
+    captured: list[tuple[str, str, bytes]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append((request.method, request.url.path, request.content))
+        return httpx.Response(200, json={"ok": True})
+
+    async def override() -> CoreClient:
+        return CoreClient(
+            Settings(core_url="http://core.test", internal_token="test-token"),
+            transport=httpx.MockTransport(handler),
+        )
+
+    app.dependency_overrides[get_core_client] = override
+    try:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as api:
+            cancellation = await api.post(
+                "/api/v1/requests/request-1/cancellation-requests",
+                json={"reasonCode": "CLIENT_OTHER", "comment": "Changed plans", "version": 1},
+            )
+            costs = await api.post(
+                "/api/v1/cancellation-requests/cancel-1/costs",
+                json={
+                    "amount": "45000.00",
+                    "breakdown": [{"description": "Works", "amount": "45000.00"}],
+                    "comment": "Calculation",
+                    "version": 2,
+                },
+            )
+            returned = await api.post(
+                "/api/v1/cancellation-requests/cancel-1/confirm-costs",
+                json={"confirmed": False, "comment": "Please recalculate", "version": 3},
+            )
+            export = await api.post(
+                "/api/v1/exports/requests",
+                json={"format": "PDF", "requestId": "00000000-0000-0000-0000-000000000001"},
+            )
+    finally:
+        app.dependency_overrides.clear()
+
+    assert cancellation.status_code == 200
+    assert costs.status_code == 200
+    assert returned.status_code == 200
+    assert export.status_code == 200
+    assert b'"comment":"Changed plans"' in captured[0][2]
+    assert b'"breakdown":[{"description":"Works","amount":"45000.00"}]' in captured[1][2]
+    assert b'"confirmed":false' in captured[2][2]
+    assert b'"requestId":"00000000-0000-0000-0000-000000000001"' in captured[3][2]
+
+
+@pytest.mark.asyncio
+async def test_pdf_export_requires_request_id():
+    async def override() -> CoreClient:
+        return CoreClient(
+            Settings(core_url="http://core.test", internal_token="test-token"),
+            transport=httpx.MockTransport(lambda _: httpx.Response(200, json={"ok": True})),
+        )
+
+    app.dependency_overrides[get_core_client] = override
+    try:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as api:
+            response = await api.post("/api/v1/exports/requests", json={"format": "PDF"})
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_csv_export_rejects_request_id():
+    async def override() -> CoreClient:
+        return CoreClient(
+            Settings(core_url="http://core.test", internal_token="test-token"),
+            transport=httpx.MockTransport(lambda _: httpx.Response(200, json={"ok": True})),
+        )
+
+    app.dependency_overrides[get_core_client] = override
+    try:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as api:
+            response = await api.post(
+                "/api/v1/exports/requests",
+                json={"format": "CSV", "requestId": "00000000-0000-0000-0000-000000000001"},
+            )
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_archive_repeated_filters_are_forwarded_to_core():
+    captured: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(request)
+        return httpx.Response(200, json={"content": []})
+
+    async def override() -> CoreClient:
+        return CoreClient(
+            Settings(core_url="http://core.test", internal_token="test-token"),
+            transport=httpx.MockTransport(handler),
+        )
+
+    app.dependency_overrides[get_core_client] = override
+    try:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as api:
+            response = await api.get("/api/v1/archive/requests?status=CLOSED&status=REJECTED&segment=SMB&segment=LARGE")
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 200
+    assert len(captured) == 1
+    assert captured[0].url.path == "/internal/v1/archive/requests"
+    assert sorted(parse_qsl(captured[0].url.query.decode())) == sorted(
+        [("status", "CLOSED"), ("status", "REJECTED"), ("segment", "SMB"), ("segment", "LARGE")]
+    )

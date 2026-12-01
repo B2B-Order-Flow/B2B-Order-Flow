@@ -36,7 +36,7 @@ async def proxy(
         core_path(path),
         correlation_id_context.get(),
         headers=headers,
-        params=request.query_params,
+        params=list(request.query_params.multi_items()),
         json=body,
     )
     if 500 <= upstream.status_code < 600 and upstream.status_code not in (503, 504):
