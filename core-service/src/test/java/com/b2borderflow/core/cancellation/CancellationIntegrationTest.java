@@ -378,6 +378,21 @@ class CancellationIntegrationTest extends WeekThreeApiSupport {
     }
 
     @Test
+    void managerAtCommitmentLevelZeroCanCancelUnilaterally() {
+        Flow flow = bootstrapWithManager("SMB");
+        assertThat(card(flow).body().get("commitmentLevel")).isEqualTo(0);
+
+        ApiResponse cancelled = post("/internal/v1/requests/" + flow.requestId() + "/cancel",
+                flow.managerToken(), Role.SALES_MANAGER,
+                Map.of("reasonCode", "CLIENT_UNAVAILABLE", "version", requestVersion(flow)));
+        assertStatus(cancelled, 200);
+        assertThat(cancelled.body().get("status")).isEqualTo("CANCELLED");
+        assertThat(jdbc.queryForObject(
+                "select method from cancellation_request where request_id = ?",
+                String.class, flow.requestId())).isEqualTo("UNILATERAL");
+    }
+
+    @Test
     void managerAtCommitmentLevelOneCannotCancelUnilaterallyAndCreatesAgreementRequest() {
         Flow flow = contractConcludedNotStarted();
         assertThat(card(flow).body().get("commitmentLevel")).isEqualTo(1);
