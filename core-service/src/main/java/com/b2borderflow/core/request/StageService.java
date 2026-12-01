@@ -37,6 +37,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -153,7 +154,7 @@ public class StageService {
                 ? stageRepository.findByStatusOrderByCreatedAtAsc(statusFilter)
                 : stageRepository.findByQueueRoleAndStatusOrderByCreatedAtAsc(filterRole, statusFilter);
 
-        return toPage(stages, actor, page, size, sort);
+        return toPage(excludeFrozen(stages), actor, page, size, sort);
     }
 
     @Transactional(readOnly = true)
@@ -165,7 +166,7 @@ public class StageService {
 
         List<RequestStage> stages = stageRepository
                 .findByAssigneeIdAndStatusInOrderByCreatedAtAsc(actor.id(), ACTIVE_STAGE_STATUSES);
-        return toPage(stages, actor, page, size, null);
+        return toPage(excludeFrozen(stages), actor, page, size, null);
     }
 
     // --- команды ---
@@ -179,6 +180,7 @@ public class StageService {
 
         RequestStage stage = loadStage(stageId);
         Request request = loadRequest(stage);
+        requireNotFrozen(request);
         requireStageVersion(stage, expectedVersion);
         if (stage.getStatus() != RequestStageStatus.QUEUED) {
             throw stageAlreadyDecided(stage);
@@ -211,6 +213,7 @@ public class StageService {
 
         RequestStage stage = loadStage(stageId);
         Request request = loadRequest(stage);
+        requireNotFrozen(request);
         requireStageVersion(stage, payload.getVersion());
         if (!ACTIVE_STAGE_STATUSES.contains(stage.getStatus())) {
             throw stageAlreadyDecided(stage);
@@ -315,10 +318,18 @@ public class StageService {
                 com.b2borderflow.core.request.TechResult.valueOf(requested.name());
         OffsetDateTime now = OffsetDateTime.now(clock);
         if (result == com.b2borderflow.core.request.TechResult.NONE) {
+            // Повторная ТВ «нет» — не отклонение: заявка остаётся в TECH_CHECK до
+            // запроса на отмену. Причина обязательна и сохраняется в истории.
+            String reasonCode = validateTechRejectReason(payload);
             request.setTechResult(com.b2borderflow.core.request.TechResult.NONE.name());
+            request.setTechRejectReasonCode(reasonCode);
+            request.setTechRejectReason(normalizeComment(payload.getComment()));
             requestRepository.saveAndFlush(request);
             finishStage(stage, RequestStageStatus.DONE, now);
-            auditRecheck(actor, request, stage, "T15b", result, false, null);
+            auditRecheck(actor, request, stage, "T15b", result, false, null,
+                    reasonCode, payload.getComment());
+            notificationService.notifyAuthorAndManager(request, NotificationEvent.TECH_RESULT_NONE,
+                    Map.of("reasonCode", reasonCode, "status", RequestStatus.TECH_CHECK.name()));
             return stageViewMapper.toView(stage, request.getNumber(), false);
         }
 
@@ -346,7 +357,7 @@ public class StageService {
             finishStage(stage, RequestStageStatus.DONE, now);
             slaTimerService.resumePauses(request.getId(),
                     com.b2borderflow.core.sla.PauseReasonCode.RECHECK_TECH);
-            auditRecheck(actor, request, stage, "T15b", result, false, previousStatus);
+            auditRecheck(actor, request, stage, "T15b", result, false, previousStatus, null, null);
             notificationService.notifyAuthorAndManager(request, NotificationEvent.STATUS_CHANGED,
                     Map.of("status", RequestStatus.IN_EXECUTION.name()));
             return stageViewMapper.toView(stage, request.getNumber(), false);
@@ -373,7 +384,7 @@ public class StageService {
                     RequestStageStatus.IN_PROGRESS, List.of());
         }
 
-        auditRecheck(actor, request, stage, "T15b", result, true, previousStatus);
+        auditRecheck(actor, request, stage, "T15b", result, true, previousStatus, null, null);
         auditService.record(actor, request.getCompanyId(), request.getId(),
                 AuditAction.REQUEST_STATUS_CHANGED, "REQUEST", request.getId(),
                 previousStatus, request.getStatus().name(), null,
@@ -401,7 +412,8 @@ public class StageService {
 
     private void auditRecheck(CurrentUser actor, Request request, RequestStage stage,
                               String transition, com.b2borderflow.core.request.TechResult result,
-                              boolean rebuilt, String previousStatus) {
+                              boolean rebuilt, String previousStatus,
+                              String reasonCode, String comment) {
         Map<String, Object> details = new HashMap<>();
         details.put("transition", transition);
         details.put("result", result.name());
@@ -410,8 +422,11 @@ public class StageService {
         if (previousStatus != null) {
             details.put("previousStatus", previousStatus);
         }
+        if (reasonCode != null) {
+            details.put("reasonCode", reasonCode);
+        }
         auditStage(actor, request, stage, AuditAction.REQUEST_TECH_RECHECK_FINISHED,
-                null, details);
+                normalizeComment(comment), details);
     }
 
     @Transactional
@@ -554,28 +569,13 @@ public class StageService {
 
     private void rejectByTechResult(RequestStage stage, Request request, CurrentUser actor,
                                     TechResultPayload payload, OffsetDateTime now) {
-        String reasonCode = payload.getReasonCode();
-        if (reasonCode == null || reasonCode.isBlank()) {
-            throw ApiException.validation("Укажите причину отказа",
-                    List.of(new Violation("reasonCode", "REQUIRED", "Причина обязательна")));
-        }
-        RejectionReason rejectionReason = rejectionReasonRepository.findByCodeAndActiveTrue(reasonCode)
-                .orElseThrow(() -> ApiException.validation("Неизвестная причина отказа",
-                        List.of(new Violation("reasonCode", "INVALID", "Код отсутствует в справочнике"))));
-        if (!"OTHER".equals(reasonCode) && !"TECH_CHECK".equals(rejectionReason.getStageType())) {
-            throw ApiException.validation("Причина не соответствует шагу",
-                    List.of(new Violation("reasonCode", "INVALID", "Код не относится к технической проверке")));
-        }
-        if ("OTHER".equals(reasonCode)
-                && (payload.getComment() == null || payload.getComment().isBlank())) {
-            throw ApiException.validation("Для причины OTHER нужен комментарий",
-                    List.of(new Violation("comment", "REQUIRED", "Комментарий обязателен")));
-        }
+        String reasonCode = validateTechRejectReason(payload);
+        String comment = normalizeComment(payload.getComment());
 
         String previousStatus = request.getStatus().name();
         request.setTechResult(com.b2borderflow.core.request.TechResult.NONE.name());
         request.setTechRejectReasonCode(reasonCode);
-        request.setTechRejectReason(payload.getComment());
+        request.setTechRejectReason(comment);
         request.setStatus(RequestStatus.REJECTED);
         request.setStatusChangedAt(now);
         requestRepository.saveAndFlush(request);
@@ -588,7 +588,7 @@ public class StageService {
         details.put("result", "NONE");
         details.put("reasonCode", reasonCode);
         auditStage(actor, request, stage, AuditAction.REQUEST_TECH_RESULT_SET,
-                payload.getComment(), details);
+                comment, details);
         auditService.record(actor, request.getCompanyId(), request.getId(),
                 AuditAction.REQUEST_STATUS_CHANGED, "REQUEST", request.getId(),
                 previousStatus, RequestStatus.REJECTED.name(), null, Map.of("transition", "T05"));
@@ -853,6 +853,61 @@ public class StageService {
                     List.of(new Violation("constructionDays", "INVALID", "Календарные дни, не меньше 1")));
         }
         return new ConstructionTerms(capex, days);
+    }
+
+    /**
+     * Причина результата ТВ проверяется по справочнику {@code TECH_CHECK};
+     * для {@code OTHER} обязателен комментарий. Общая проверка для T05 и T15b.
+     */
+    private String validateTechRejectReason(TechResultPayload payload) {
+        String reasonCode = payload.getReasonCode();
+        if (reasonCode == null || reasonCode.isBlank()) {
+            throw ApiException.validation("Укажите причину отказа",
+                    List.of(new Violation("reasonCode", "REQUIRED", "Причина обязательна")));
+        }
+        RejectionReason rejectionReason = rejectionReasonRepository.findByCodeAndActiveTrue(reasonCode)
+                .orElseThrow(() -> ApiException.validation("Неизвестная причина отказа",
+                        List.of(new Violation("reasonCode", "INVALID", "Код отсутствует в справочнике"))));
+        if (!"OTHER".equals(reasonCode) && !"TECH_CHECK".equals(rejectionReason.getStageType())) {
+            throw ApiException.validation("Причина не соответствует шагу",
+                    List.of(new Violation("reasonCode", "INVALID", "Код не относится к технической проверке")));
+        }
+        if ("OTHER".equals(reasonCode) && normalizeComment(payload.getComment()) == null) {
+            throw ApiException.validation("Для причины OTHER нужен комментарий",
+                    List.of(new Violation("comment", "REQUIRED", "Комментарий обязателен")));
+        }
+        return reasonCode;
+    }
+
+    private static String normalizeComment(String value) {
+        return value == null || value.isBlank() ? null : value.trim();
+    }
+
+    /**
+     * T20 замораживает открытые этапы: они остаются в {@code QUEUED}/{@code IN_PROGRESS},
+     * но не должны попадать в очередь и браться по командам со старого экрана.
+     */
+    private List<RequestStage> excludeFrozen(List<RequestStage> stages) {
+        if (stages.isEmpty()) {
+            return stages;
+        }
+        Set<UUID> frozen = requestRepository.findAllById(
+                        stages.stream().map(RequestStage::getRequestId).distinct().toList())
+                .stream()
+                .filter(request -> request.getStatus() == RequestStatus.CANCEL_REQUESTED)
+                .map(Request::getId)
+                .collect(Collectors.toSet());
+        if (frozen.isEmpty()) {
+            return stages;
+        }
+        return stages.stream().filter(stage -> !frozen.contains(stage.getRequestId())).toList();
+    }
+
+    private static void requireNotFrozen(Request request) {
+        if (request.getStatus() == RequestStatus.CANCEL_REQUESTED) {
+            throw ApiException.illegalTransition(
+                    "Заявка заморожена: рассматривается запрос на отмену");
+        }
     }
 
     private void cancelOtherOpenStages(Request request, RequestStage completed,

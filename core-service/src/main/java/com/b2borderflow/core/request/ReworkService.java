@@ -200,6 +200,10 @@ public class ReworkService {
         }
 
         offerRepository.saveAndFlush(offer);
+        // Даже если изменились только поля предложения, версия заявки должна вырасти:
+        // иначе запись со старым version пройдёт и перезапишет чужие правки.
+        // Явное обновление updated_at делает заявку изменённой для @Version.
+        request.setUpdatedAt(OffsetDateTime.now(clock));
         Request saved = requestRepository.saveAndFlush(request);
 
         Map<String, Object> details = new HashMap<>();
@@ -255,10 +259,15 @@ public class ReworkService {
         }
 
         String previousStatus = request.getStatus().name();
+        // Статус определяем по актуальному маршруту после пересборки: возвращённый
+        // этап мог быть снят, и заявка не должна зависнуть в IN_APPROVAL без согласований.
+        boolean returnedApprovalStillOpen = returnedApproval
+                .map(stage -> OPEN_STATUSES.contains(stage.getStatus()))
+                .orElse(false);
         if (returnedTech.isPresent()) {
             resumeStage(returnedTech.get(), request);
             request.setStatus(RequestStatus.TECH_CHECK);
-        } else if (returnedApproval.isPresent() || hasOpenApprovals(request)) {
+        } else if (returnedApprovalStillOpen || hasOpenApprovals(request)) {
             resumeReturnedApprovals(request);
             if (signing.isPresent()) {
                 cancelStage(signing.get(), now);

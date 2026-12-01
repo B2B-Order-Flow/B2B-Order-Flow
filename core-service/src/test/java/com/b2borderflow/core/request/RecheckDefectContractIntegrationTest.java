@@ -7,6 +7,11 @@ import com.b2borderflow.core.support.WeekThreeApiSupport;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -53,6 +58,59 @@ class RecheckDefectContractIntegrationTest extends WeekThreeApiSupport {
         assertThat(jdbc.queryForObject(
                 "select norm_minutes from sla_timer where stage_id = ? and kind = 'STAGE_SLA' "
                         + "order by created_at limit 1", Integer.class, installationId)).isNotNull();
+    }
+
+    @Test
+    void recheckNoneStaysInTechCheckAndStoresValidatedReason() {
+        Flow flow = toExecution();
+        UUID installationId = stageId(flow, "INSTALLATION");
+        long installationVersion = claimAs(installationId, flow.engineerToken(), Role.ENGINEER);
+        assertStatus(post("/internal/v1/stages/" + installationId + "/problem",
+                flow.engineerToken(), Role.ENGINEER,
+                Map.of("problem", "CONNECTION_IMPOSSIBLE",
+                        "comment", "Кабель не проходит", "version", installationVersion)), 200);
+
+        UUID recheckId = stageId(flow, "RECHECK_TECH");
+        long recheckVersion = claimAs(recheckId, flow.techToken(), Role.TECH_SPECIALIST);
+
+        // Причина из чужого шага и OTHER без комментария не принимаются.
+        ApiResponse foreignReason = post("/internal/v1/stages/" + recheckId + "/tech-result",
+                flow.techToken(), Role.TECH_SPECIALIST,
+                Map.of("result", "NONE", "reasonCode", "LEGAL_TERMS_UNACCEPTABLE",
+                        "version", recheckVersion));
+        assertStatus(foreignReason, 422);
+        ApiResponse otherWithoutComment = post("/internal/v1/stages/" + recheckId + "/tech-result",
+                flow.techToken(), Role.TECH_SPECIALIST,
+                Map.of("result", "NONE", "reasonCode", "OTHER", "version", recheckVersion));
+        assertStatus(otherWithoutComment, 422);
+
+        ApiResponse none = post("/internal/v1/stages/" + recheckId + "/tech-result",
+                flow.techToken(), Role.TECH_SPECIALIST,
+                Map.of("result", "NONE", "reasonCode", "TECH_NO_NETWORK",
+                        "comment", "Сети оператора по адресу нет", "version", recheckVersion));
+        assertStatus(none, 200);
+
+        ApiResponse card = card(flow);
+        // «Нет» на повторной ТВ не отклоняет заявку: она ждёт запроса на отмену.
+        assertThat(card.body().get("status")).isEqualTo("TECH_CHECK");
+        assertThat(stageOf(card, "RECHECK_TECH").get("status")).isEqualTo("DONE");
+        assertThat(jdbc.queryForMap(
+                "select tech_result, tech_reject_reason_code, tech_reject_reason "
+                        + "from request where id = ?", flow.requestId()))
+                .containsEntry("tech_result", "NONE")
+                .containsEntry("tech_reject_reason_code", "TECH_NO_NETWORK")
+                .containsEntry("tech_reject_reason", "Сети оператора по адресу нет");
+        assertThat(jdbc.queryForObject(
+                "select details->>'reasonCode' from audit_log where request_id = ? "
+                        + "and action = 'REQUEST_TECH_RECHECK_FINISHED' "
+                        + "order by created_at desc limit 1",
+                String.class, flow.requestId())).isEqualTo("TECH_NO_NETWORK");
+
+        ApiResponse cancellation = post("/internal/v1/requests/" + flow.requestId()
+                        + "/cancellation-requests",
+                flow.managerToken(), Role.SALES_MANAGER,
+                Map.of("reasonCode", "CLIENT_UNAVAILABLE", "version", requestVersion(flow)));
+        assertStatus(cancellation, 201);
     }
 
     @Test
@@ -122,6 +180,35 @@ class RecheckDefectContractIntegrationTest extends WeekThreeApiSupport {
     }
 
     @Test
+    void contractChangeAfterSendingAllowsSendingNewContract() {
+        Flow flow = toContractSigningWithManagerContract();
+
+        ApiResponse sent = post("/internal/v1/requests/" + flow.requestId() + "/contract/sent",
+                flow.managerToken(), Role.SALES_MANAGER, Map.of("version", requestVersion(flow)));
+        assertStatus(sent, 200);
+        assertThat(sent.body().get("contractSentAt")).isNotNull();
+
+        ApiResponse change = post("/internal/v1/requests/" + flow.requestId() + "/contract/change-request",
+                flow.managerToken(), Role.SALES_MANAGER,
+                Map.of("comment", "Клиент просит другой срок оплаты", "version", requestVersion(flow)));
+        assertStatus(change, 200);
+        assertThat(change.body().get("status")).isEqualTo("REWORK");
+        // Старая отправка больше не действует: новый договор отправляется заново.
+        assertThat(change.body().get("contractSentAt")).isNull();
+
+        ApiResponse resubmitted = post("/internal/v1/requests/" + flow.requestId() + "/resubmit",
+                flow.managerToken(), Role.SALES_MANAGER, Map.of("version", requestVersion(flow)));
+        assertStatus(resubmitted, 200);
+        assertThat(resubmitted.body().get("status")).isEqualTo("CONTRACT_SIGNING");
+        assertThat(resubmitted.body().get("contractSentAt")).isNull();
+
+        ApiResponse sentAgain = post("/internal/v1/requests/" + flow.requestId() + "/contract/sent",
+                flow.managerToken(), Role.SALES_MANAGER, Map.of("version", requestVersion(flow)));
+        assertStatus(sentAgain, 200);
+        assertThat(sentAgain.body().get("contractSentAt")).isNotNull();
+    }
+
+    @Test
     void changedRecheckConditionsRebuildRouteAndRequireNewSigning() {
         Approvers approvers = createApprovers();
         Flow flow = toConstructionExecution(approvers);
@@ -156,15 +243,42 @@ class RecheckDefectContractIntegrationTest extends WeekThreeApiSupport {
                 Integer.class, UUID.fromString((String) legal.get("id")))).isEqualTo(1);
         assertThat(stageOf(inApproval, "FINANCE_APPROVAL").get("status")).isEqualTo("QUEUED");
         assertThat(stageOf(inApproval, "PROCUREMENT_APPROVAL").get("status")).isEqualTo("QUEUED");
+        // Управленческое не открывается одновременно с профильными этапами пересборки.
+        assertThat(stagesOf(inApproval)).extracting(stage -> stage.get("type"))
+                .doesNotContain("MGMT_APPROVAL");
 
-        assertStatus(approve(UUID.fromString((String) stageOf(inApproval, "FINANCE_APPROVAL").get("id")),
-                approvers.financeToken(), Role.FINANCE_CONTROLLER,
-                idVersion(stageOf(inApproval, "FINANCE_APPROVAL"))), 200);
-        assertStatus(approve(UUID.fromString((String) stageOf(card(flow), "PROCUREMENT_APPROVAL").get("id")),
-                approvers.procurementToken(), Role.PROCUREMENT_SPECIALIST,
-                idVersion(stageOf(card(flow), "PROCUREMENT_APPROVAL"))), 200);
+        UUID financeId = UUID.fromString((String) stageOf(inApproval, "FINANCE_APPROVAL").get("id"));
+        UUID procurementId = UUID.fromString(
+                (String) stageOf(inApproval, "PROCUREMENT_APPROVAL").get("id"));
+        long financeVersion = idVersion(stageOf(inApproval, "FINANCE_APPROVAL"));
+        long procurementVersion = idVersion(stageOf(inApproval, "PROCUREMENT_APPROVAL"));
+        // Решения принимаются одновременно: второе должно видеть первое и создать
+        // управленческую волну, иначе заявка зависает в IN_APPROVAL.
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            CountDownLatch start = new CountDownLatch(1);
+            Future<ApiResponse> financeFuture = pool.submit(() -> {
+                start.await();
+                return approve(financeId, approvers.financeToken(), Role.FINANCE_CONTROLLER,
+                        financeVersion);
+            });
+            Future<ApiResponse> procurementFuture = pool.submit(() -> {
+                start.await();
+                return approve(procurementId, approvers.procurementToken(),
+                        Role.PROCUREMENT_SPECIALIST, procurementVersion);
+            });
+            start.countDown();
+            assertStatus(financeFuture.get(30, TimeUnit.SECONDS), 200);
+            assertStatus(procurementFuture.get(30, TimeUnit.SECONDS), 200);
+        } catch (Exception ex) {
+            throw new AssertionError("Параллельные решения не завершились", ex);
+        } finally {
+            pool.shutdownNow();
+        }
+
         ApiResponse withManagement = card(flow);
         assertThat(withManagement.body().get("status")).isEqualTo("IN_APPROVAL");
+        assertThat(stageOf(withManagement, "MGMT_APPROVAL").get("status")).isEqualTo("QUEUED");
         assertStatus(approve(UUID.fromString((String) stageOf(withManagement, "MGMT_APPROVAL").get("id")),
                 flow.b2bHeadToken(), Role.B2B_HEAD,
                 idVersion(stageOf(withManagement, "MGMT_APPROVAL"))), 200);
@@ -197,6 +311,22 @@ class RecheckDefectContractIntegrationTest extends WeekThreeApiSupport {
     private Flow toContractSigning() {
         Flow flow = bootstrapWithManager("SMB");
         UUID techStageId = techCheckStage(flow);
+        long techVersion = claimStage(techStageId, flow.techToken());
+        assertStatus(post("/internal/v1/stages/" + techStageId + "/tech-result",
+                flow.techToken(), Role.TECH_SPECIALIST,
+                Map.of("result", "AVAILABLE", "version", techVersion)), 200);
+        assertThat(card(flow).body().get("status")).isEqualTo("CONTRACT_SIGNING");
+        return flow;
+    }
+
+    /** Подписание договора не-оферты: менеджер может отметить отправку. */
+    private Flow toContractSigningWithManagerContract() {
+        Flow flow = bootstrapWithManager("SMB");
+        ApiResponse terms = setCommercialTerms(flow, Map.of(
+                "tariffType", "STANDARD", "contractType", "STANDARD",
+                "version", flow.requestVersion()));
+        assertStatus(terms, 200);
+        UUID techStageId = UUID.fromString((String) firstStage(terms).get("id"));
         long techVersion = claimStage(techStageId, flow.techToken());
         assertStatus(post("/internal/v1/stages/" + techStageId + "/tech-result",
                 flow.techToken(), Role.TECH_SPECIALIST,

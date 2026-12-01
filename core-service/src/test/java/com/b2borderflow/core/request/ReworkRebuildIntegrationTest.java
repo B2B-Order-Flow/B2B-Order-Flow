@@ -183,6 +183,87 @@ class ReworkRebuildIntegrationTest extends WeekThreeApiSupport {
     }
 
     @Test
+    void resubmitAfterRemovingReturnedLastApprovalGoesToContractSigning() {
+        Flow flow = bootstrapWithManager("LARGE");
+        Approvers approvers = createApprovers();
+        ApiResponse terms = setCommercialTerms(flow, Map.of(
+                "tariffType", "STANDARD",
+                "contractType", "CLIENT_FORM",
+                "discountPercent", "15.00",
+                "version", flow.requestVersion()));
+        assertStatus(terms, 200);
+        UUID techStageId = UUID.fromString((String) firstStage(terms).get("id"));
+        long techVersion = claimStage(techStageId, flow.techToken());
+        assertStatus(post("/internal/v1/stages/" + techStageId + "/tech-result",
+                flow.techToken(), Role.TECH_SPECIALIST,
+                Map.of("result", "AVAILABLE", "version", techVersion)), 200);
+
+        ApiResponse card = card(flow);
+        assertThat(card.body().get("status")).isEqualTo("IN_APPROVAL");
+        UUID legalId = UUID.fromString((String) stageOf(card, "LEGAL_APPROVAL").get("id"));
+        UUID financeId = UUID.fromString((String) stageOf(card, "FINANCE_APPROVAL").get("id"));
+        assertStatus(approve(legalId, approvers.lawyerToken(), Role.LAWYER,
+                idVersion(stageOf(card, "LEGAL_APPROVAL"))), 200);
+        ApiResponse returned = decide(financeId, approvers.financeToken(), Role.FINANCE_CONTROLLER,
+                "RETURN", idVersion(stageOf(card(flow), "FINANCE_APPROVAL")),
+                "Скидка не согласована", null);
+        assertStatus(returned, 200);
+        assertThat(card(flow).body().get("status")).isEqualTo("REWORK");
+
+        // Скидка убрана: правило R-03 больше не применяется, финансовое согласование снимается.
+        tools.jackson.databind.node.ObjectNode patch = objectMapper.createObjectNode();
+        patch.putNull("discountPercent");
+        patch.put("version", requestVersion(flow));
+        assertStatus(patch("/internal/v1/requests/" + flow.requestId() + "/data",
+                flow.managerToken(), Role.SALES_MANAGER, patch), 200);
+
+        ApiResponse resubmitted = post("/internal/v1/requests/" + flow.requestId() + "/resubmit",
+                flow.managerToken(), Role.SALES_MANAGER, Map.of("version", requestVersion(flow)));
+        assertStatus(resubmitted, 200);
+        // Возвращённый этап снят, других открытых согласований нет — сразу договор.
+        assertThat(resubmitted.body().get("status")).isEqualTo("CONTRACT_SIGNING");
+        assertThat(resubmitted.body().get("routeVersion")).isEqualTo(2);
+
+        ApiResponse after = card(flow);
+        assertThat(stageOf(after, "LEGAL_APPROVAL").get("status")).isEqualTo("DONE");
+        // Снятый этап остаётся в истории старой версии маршрута.
+        assertThat(jdbc.queryForObject(
+                "select status from request_stage where id = ?", String.class, financeId))
+                .isEqualTo("CANCELLED");
+        assertThat(stageOf(after, "CONTRACT_SIGNING").get("status")).isEqualTo("IN_PROGRESS");
+    }
+
+    @Test
+    void patchOfferOnlyFieldsBumpsRequestVersionAndRejectsStaleWrite() {
+        Flow flow = bootstrapWithManager("LARGE");
+        ApiResponse terms = setCommercialTerms(flow, Map.of(
+                "tariffType", "STANDARD",
+                "contractType", "CLIENT_FORM",
+                "discountPercent", "15.00",
+                "version", flow.requestVersion()));
+        assertStatus(terms, 200);
+        UUID techStageId = UUID.fromString((String) firstStage(terms).get("id"));
+        long techVersion = claimStage(techStageId, flow.techToken());
+        assertStatus(post("/internal/v1/stages/" + techStageId + "/return",
+                flow.techToken(), Role.TECH_SPECIALIST,
+                Map.of("comment", "Уточните скорость", "version", techVersion)), 200);
+
+        long before = requestVersion(flow);
+        ApiResponse patched = patch("/internal/v1/requests/" + flow.requestId() + "/data",
+                flow.managerToken(), Role.SALES_MANAGER,
+                Map.of("speedMbps", 500, "version", before));
+        assertStatus(patched, 200);
+        // Изменилось только поле предложения, но версия заявки обязана вырасти.
+        assertThat(number(patched.body().get("version"))).isGreaterThan(before);
+
+        ApiResponse stale = patch("/internal/v1/requests/" + flow.requestId() + "/data",
+                flow.managerToken(), Role.SALES_MANAGER,
+                Map.of("speedMbps", 600, "version", before));
+        assertStatus(stale, 409);
+        assertThat(stale.body().get("code")).isEqualTo("VERSION_CONFLICT");
+    }
+
+    @Test
     void reworkRulesRejectIllegalActions() {
         Flow flow = bootstrapWithManager("LARGE");
         // Resubmit вне REWORK.

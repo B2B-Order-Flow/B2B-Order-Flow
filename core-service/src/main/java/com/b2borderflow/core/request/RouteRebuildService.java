@@ -153,19 +153,22 @@ public class RouteRebuildService {
         }
 
         if (approvalPhase) {
-            for (ApprovalType type : newPlan.approvalTypes()) {
+            // Сначала создаём все недостающие профильные этапы волны 1. Проверять
+            // волну по списку, загруженному до их создания, нельзя: управленческое
+            // согласование открылось бы одновременно с профильными.
+            for (ApprovalType type : newPlan.wave1()) {
                 RequestStageType stageType = approvalStageType(type);
                 if (!needNew.contains(stageType)) {
                     continue;
                 }
-                if (type == ApprovalType.MANAGEMENT && !newPlan.wave1().isEmpty()
-                        && hasOpenWave1(stages, newVersion)) {
-                    // Управленческое создаст resolveApprovalWave после завершения волны 1.
-                    continue;
+                createApprovalStage(request, newPlan, type);
+            }
+            if (newPlan.requires(ApprovalType.MANAGEMENT)
+                    && needNew.contains(RequestStageType.MGMT_APPROVAL)) {
+                if (newPlan.wave1().isEmpty() || !hasOpenWave1(request.getId(), newVersion)) {
+                    createApprovalStage(request, newPlan, ApprovalType.MANAGEMENT);
                 }
-                stageService.createStage(request, stageType, approvalQueueRole(type), null,
-                        RequestStageStatus.QUEUED,
-                        newPlan.rulesFor(type).stream().map(rule -> rule.code()).toList());
+                // Иначе управленческое создаст resolveApprovalWave после волны 1.
             }
         }
 
@@ -202,9 +205,19 @@ public class RouteRebuildService {
         slaTimerService.stopStageTimer(stage);
     }
 
-    private boolean hasOpenWave1(List<RequestStage> stages, int version) {
-        return stages.stream()
-                .filter(stage -> stage.getRouteVersion() == version)
+    private void createApprovalStage(Request request, RoutePlan plan, ApprovalType type) {
+        stageService.createStage(request, approvalStageType(type), approvalQueueRole(type), null,
+                RequestStageStatus.QUEUED,
+                plan.rulesFor(type).stream().map(rule -> rule.code()).toList());
+    }
+
+    /**
+     * Читает волну 1 из БД после создания новых этапов: снимок списка до
+     * пересборки не содержит только что созданные профильные согласования.
+     */
+    private boolean hasOpenWave1(UUID requestId, int version) {
+        return stageRepository.findByRequestIdAndRouteVersionOrderByCreatedAtAsc(requestId, version)
+                .stream()
                 .filter(stage -> stage.getType().isApproval())
                 .filter(stage -> approvalType(stage.getType()) != ApprovalType.MANAGEMENT)
                 .anyMatch(stage -> OPEN_STATUSES.contains(stage.getStatus()));

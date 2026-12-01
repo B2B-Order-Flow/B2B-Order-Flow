@@ -88,6 +88,11 @@ public class ContractService {
 
         String previousStatus = request.getStatus().name();
         OffsetDateTime now = OffsetDateTime.now(clock);
+        // Изменение условий снимает прежнюю отправку договора и паузу ожидания
+        // подписи. Иначе после T10 нельзя отправить новый договор: UI скрывает
+        // кнопку, а ядро отклоняет повторную отметку.
+        request.setContractSentAt(null);
+        slaTimerService.resumePauses(requestId, PauseReasonCode.AWAIT_CLIENT_SIGNATURE);
         stageService.findActiveStage(requestId, RequestStageType.CONTRACT_SIGNING)
                 .ifPresent(stage -> slaTimerService.pauseStage(stage, PauseReasonCode.REWORK,
                         "Изменение условий договора"));

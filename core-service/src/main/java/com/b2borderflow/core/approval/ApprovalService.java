@@ -123,6 +123,10 @@ public class ApprovalService {
             throw new ApiException(ErrorCode.STAGE_NOT_IN_YOUR_QUEUE,
                     "Этап не в очереди активной роли");
         }
+        if (stage.getAssigneeId() != null && !actor.id().equals(stage.getAssigneeId())) {
+            throw new ApiException(ErrorCode.STAGE_NOT_IN_YOUR_QUEUE,
+                    "Этап уже взят другим исполнителем");
+        }
         if (!DECIDABLE_STATUSES.contains(stage.getStatus())) {
             throw new ApiException(ErrorCode.STAGE_ALREADY_DECIDED,
                     "Этап " + stage.getType() + " уже закрыт или решение уже принято");
@@ -404,7 +408,9 @@ public class ApprovalService {
     }
 
     private Request loadRequest(RequestStage stage) {
-        return requestRepository.findByIdAndDeletedAtIsNull(stage.getRequestId())
+        // Блокировка сериализует решения одной волны: завершившееся решение
+        // должно быть видно следующему, иначе управленческий этап/T11 теряются.
+        return requestRepository.findForUpdate(stage.getRequestId())
                 .orElseThrow(() -> ApiException.notFound("Заявка не найдена"));
     }
 

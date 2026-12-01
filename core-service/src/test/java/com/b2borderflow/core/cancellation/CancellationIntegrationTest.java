@@ -183,12 +183,19 @@ class CancellationIntegrationTest extends WeekThreeApiSupport {
         // EC-22: при объективной причине отказ клиента не возвращает заявку.
         assertThat(card(flow).body().get("status")).isEqualTo("CANCEL_REQUESTED");
         assertThat(rejected.body().get("status")).isEqualTo("OPEN");
-        assertThat(rejected.body().get("unilateralAvailable")).isEqualTo(true);
         long rejectedVersion = number(rejected.body().get("version"));
         assertThat(rejectedVersion).isGreaterThan(approvedVersion);
         assertThat(jdbc.queryForObject(
                 "select version from cancellation_request where id = ?", Long.class, cancellationId))
                 .isEqualTo(rejectedVersion);
+        // Поле доступно только ролям оператора: ответ клиенту его не содержит,
+        // карточка запроса для руководителя — содержит.
+        assertThat(rejected.body()).doesNotContainKey("unilateralAvailable");
+        ApiResponse headList = get("/internal/v1/requests/" + flow.requestId()
+                + "/cancellation-requests", flow.b2bHeadToken(), Role.B2B_HEAD);
+        assertStatus(headList, 200);
+        assertThat(firstCancellation(headList).get("unilateralAvailable")).isEqualTo(true);
+        assertThat(number(firstCancellation(headList).get("version"))).isEqualTo(rejectedVersion);
 
         // Подтверждение из старого окна не отменяет заявку.
         ApiResponse staleApprove = post("/internal/v1/cancellation-requests/" + cancellationId + "/approve",
@@ -240,6 +247,18 @@ class CancellationIntegrationTest extends WeekThreeApiSupport {
 
         long currentVersion = jdbc.queryForObject(
                 "select version from cancellation_request where id = ?", Long.class, cancellationId);
+        ApiResponse headList = get("/internal/v1/requests/" + flow.requestId()
+                + "/cancellation-requests", flow.b2bHeadToken(), Role.B2B_HEAD);
+        assertStatus(headList, 200);
+        Map<String, Object> headView = firstCancellation(headList);
+        assertThat(headView.get("unilateralAvailable")).isEqualTo(true);
+        assertThat(number(headView.get("version"))).isEqualTo(currentVersion);
+
+        ApiResponse clientList = get("/internal/v1/requests/" + flow.requestId()
+                + "/cancellation-requests", flow.clientToken(), Role.CLIENT_OWNER);
+        assertStatus(clientList, 200);
+        assertThat(firstCancellation(clientList)).doesNotContainKey("unilateralAvailable");
+
         ApiResponse confirmed = post("/internal/v1/cancellation-requests/" + cancellationId + "/approve",
                 flow.b2bHeadToken(), Role.B2B_HEAD, Map.of("version", currentVersion));
         assertStatus(confirmed, 200);
@@ -264,6 +283,82 @@ class CancellationIntegrationTest extends WeekThreeApiSupport {
         assertThat(withdrawn.body().get("status")).isEqualTo("WITHDRAWN");
         assertThat(card(flow).body().get("status")).isEqualTo("IN_EXECUTION");
         assertThat(activePauseReasons(installationId)).isEmpty();
+    }
+
+    @Test
+    void withdrawAfterRecheckRestoresTechCheckAndKeepsNonCancellationPauses() {
+        Flow flow = workStarted();
+        UUID installationId = stageId(flow, "INSTALLATION");
+        assertStatus(post("/internal/v1/stages/" + installationId + "/problem",
+                flow.engineerToken(), Role.ENGINEER,
+                Map.of("problem", "CONNECTION_IMPOSSIBLE",
+                        "comment", "Кабель не проходит", "version", stageVersion(installationId))), 200);
+        assertThat(card(flow).body().get("status")).isEqualTo("TECH_CHECK");
+        UUID recheckId = stageId(flow, "RECHECK_TECH");
+        assertThat(activePauseReasons(installationId)).containsExactly("RECHECK_TECH");
+
+        ApiResponse created = post("/internal/v1/requests/" + flow.requestId() + "/cancellation-requests",
+                flow.managerToken(), Role.SALES_MANAGER,
+                Map.of("reasonCode", "CLIENT_UNAVAILABLE", "version", requestVersion(flow)));
+        assertStatus(created, 201);
+        UUID cancellationId = UUID.fromString((String) created.body().get("id"));
+        assertThat(card(flow).body().get("status")).isEqualTo("CANCEL_REQUESTED");
+        // Замороженный этап повторной ТВ получает паузу отмены, этап исполнения
+        // остаётся на своей паузе RECHECK_TECH.
+        assertThat(activePauseReasons(recheckId)).containsExactly("CANCEL_REVIEW");
+        assertThat(activePauseReasons(installationId)).containsExactly("RECHECK_TECH");
+
+        ApiResponse withdrawn = post("/internal/v1/cancellation-requests/" + cancellationId + "/withdraw",
+                flow.managerToken(), Role.SALES_MANAGER,
+                Map.of("version", number(created.body().get("version"))));
+        assertStatus(withdrawn, 200);
+        assertThat(withdrawn.body().get("status")).isEqualTo("WITHDRAWN");
+
+        ApiResponse restored = card(flow);
+        assertThat(restored.body().get("status")).isEqualTo("TECH_CHECK");
+        assertThat(restored.body().get("closedAt")).isNull();
+        assertThat(restored.body().get("previousStatus")).isNull();
+        // Снята только пауза CANCEL_REVIEW: пауза повторной ТВ остаётся.
+        assertThat(activePauseReasons(recheckId)).isEmpty();
+        assertThat(activePauseReasons(installationId)).containsExactly("RECHECK_TECH");
+        assertThat(timerStatus(recheckId)).isEqualTo("RUNNING");
+        assertThat(timerStatus(installationId)).isEqualTo("PAUSED");
+        assertThat(jdbc.queryForObject(
+                "select count(*) from sla_pause p join sla_timer t on t.id = p.timer_id "
+                        + "where t.request_id = ? and p.reason_code = 'CANCEL_REVIEW' "
+                        + "and p.ended_at is not null",
+                Integer.class, flow.requestId())).isEqualTo(1);
+        assertThat(jdbc.queryForObject(
+                "select status from sla_timer where request_id = ? and kind = 'CANCEL_RESPONSE'",
+                String.class, flow.requestId())).isEqualTo("STOPPED");
+    }
+
+    @Test
+    void headRejectRestoresPreviousStatusAndResumesTimers() {
+        Flow flow = workStarted();
+        UUID installationId = stageId(flow, "INSTALLATION");
+        ApiResponse created = post("/internal/v1/requests/" + flow.requestId() + "/cancellation-requests",
+                flow.managerToken(), Role.SALES_MANAGER,
+                Map.of("reasonCode", "CLIENT_UNAVAILABLE", "version", requestVersion(flow)));
+        assertStatus(created, 201);
+        UUID cancellationId = UUID.fromString((String) created.body().get("id"));
+
+        ApiResponse rejected = post("/internal/v1/cancellation-requests/" + cancellationId + "/reject",
+                flow.b2bHeadToken(), Role.B2B_HEAD,
+                Map.of("comment", "Отклоняю отмену", "version", number(created.body().get("version"))));
+        assertStatus(rejected, 200);
+        assertThat(rejected.body().get("status")).isEqualTo("REJECTED");
+
+        ApiResponse restored = card(flow);
+        assertThat(restored.body().get("status")).isEqualTo("IN_EXECUTION");
+        assertThat(restored.body().get("closedAt")).isNull();
+        assertThat(activePauseReasons(installationId)).isEmpty();
+        assertThat(timerStatus(installationId)).isEqualTo("RUNNING");
+        assertThat(jdbc.queryForObject(
+                "select count(*) from sla_pause p join sla_timer t on t.id = p.timer_id "
+                        + "where t.request_id = ? and p.reason_code = 'CANCEL_REVIEW' "
+                        + "and p.ended_at is not null",
+                Integer.class, flow.requestId())).isEqualTo(1);
     }
 
     @Test
@@ -303,8 +398,44 @@ class CancellationIntegrationTest extends WeekThreeApiSupport {
     }
 
     @Test
+    void frozenStageIsHiddenFromQueueAndCannotBeClaimedOrAssigned() {
+        Flow flow = contractConcludedNotStarted();
+        ApiResponse created = post("/internal/v1/requests/" + flow.requestId() + "/cancellation-requests",
+                flow.managerToken(), Role.SALES_MANAGER,
+                Map.of("reasonCode", "CLIENT_UNAVAILABLE", "version", requestVersion(flow)));
+        assertStatus(created, 201);
+        UUID installationId = stageId(flow, "INSTALLATION");
+
+        ApiResponse queue = get("/internal/v1/stages?status=QUEUED",
+                flow.engineerToken(), Role.ENGINEER);
+        assertStatus(queue, 200);
+        assertThat((List<Map<String, Object>>) queue.body().get("content"))
+                .extracting(stage -> stage.get("id"))
+                .doesNotContain(installationId.toString());
+
+        long version = stageVersion(installationId);
+        ApiResponse claim = post("/internal/v1/stages/" + installationId + "/claim",
+                flow.engineerToken(), Role.ENGINEER, Map.of("version", version));
+        assertStatus(claim, 409);
+        ApiResponse assign = post("/internal/v1/stages/" + installationId + "/assign",
+                flow.coordinatorToken(), Role.COORDINATOR,
+                Map.of("assigneeId", flow.engineerId().toString(), "version", version));
+        assertStatus(assign, 409);
+
+        Map<String, Object> stage = jdbc.queryForMap(
+                "select status, assignee_id from request_stage where id = ?", installationId);
+        assertThat(stage.get("status")).isEqualTo("QUEUED");
+        assertThat(stage.get("assignee_id")).isNull();
+        Map<String, Object> request = jdbc.queryForMap(
+                "select work_started_at, commitment_level from request where id = ?", flow.requestId());
+        assertThat(request.get("work_started_at")).isNull();
+        assertThat(number(request.get("commitment_level"))).isEqualTo(1);
+    }
+
+    @Test
     void clientResponseDeadlineExpiresRequest() {
         Flow flow = workStarted();
+        UUID installationId = stageId(flow, "INSTALLATION");
         ApiResponse created = post("/internal/v1/requests/" + flow.requestId() + "/cancellation-requests",
                 flow.clientToken(), Role.CLIENT_OWNER,
                 Map.of("reasonCode", "CLIENT_CHANGED_MIND", "version", requestVersion(flow)));
@@ -316,7 +447,16 @@ class CancellationIntegrationTest extends WeekThreeApiSupport {
         assertThat(jdbc.queryForObject(
                 "select status from cancellation_request where request_id = ?",
                 String.class, flow.requestId())).isEqualTo("EXPIRED");
-        assertThat(card(flow).body().get("status")).isEqualTo("IN_EXECUTION");
+        ApiResponse restored = card(flow);
+        assertThat(restored.body().get("status")).isEqualTo("IN_EXECUTION");
+        assertThat(restored.body().get("closedAt")).isNull();
+        assertThat(activePauseReasons(installationId)).isEmpty();
+        assertThat(timerStatus(installationId)).isEqualTo("RUNNING");
+        assertThat(jdbc.queryForObject(
+                "select count(*) from sla_pause p join sla_timer t on t.id = p.timer_id "
+                        + "where t.request_id = ? and p.reason_code = 'CANCEL_REVIEW' "
+                        + "and p.ended_at is not null",
+                Integer.class, flow.requestId())).isEqualTo(1);
         assertThat(notificationTypes(flow.requestId())).contains("CANCEL_RESOLVED");
     }
 
@@ -411,6 +551,18 @@ class CancellationIntegrationTest extends WeekThreeApiSupport {
         return jdbc.queryForList(
                 "select p.reason_code from sla_pause p join sla_timer t on t.id = p.timer_id "
                         + "where t.stage_id = ? and p.ended_at is null",
+                String.class, stageId);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> firstCancellation(ApiResponse response) {
+        return ((List<Map<String, Object>>) response.body().get("content")).get(0);
+    }
+
+    private String timerStatus(UUID stageId) {
+        return jdbc.queryForObject(
+                "select status from sla_timer where stage_id = ? and kind = 'STAGE_SLA' "
+                        + "order by created_at desc limit 1",
                 String.class, stageId);
     }
 

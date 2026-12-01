@@ -106,6 +106,31 @@ class ApprovalDecisionIntegrationTest extends WeekThreeApiSupport {
     }
 
     @Test
+    void takenApprovalCanBeDecidedOnlyByAssignee() {
+        Flow flow = inApprovalWithProfileWave("LARGE");
+        Approvers approvers = createApprovers();
+        createUser("lawyer.second", "Второй юрист", Role.LAWYER);
+        String secondLawyerToken = login("lawyer.second");
+
+        ApiResponse card = card(flow);
+        UUID legalId = UUID.fromString((String) stageOf(card, "LEGAL_APPROVAL").get("id"));
+        ApiResponse claimed = post("/internal/v1/stages/" + legalId + "/claim",
+                approvers.lawyerToken(), Role.LAWYER,
+                Map.of("version", idVersion(stageOf(card, "LEGAL_APPROVAL"))));
+        assertStatus(claimed, 200);
+        long claimedVersion = number(claimed.body().get("version"));
+
+        ApiResponse foreign = approve(legalId, secondLawyerToken, Role.LAWYER, claimedVersion);
+        assertStatus(foreign, 403);
+        assertThat(foreign.body().get("code")).isEqualTo("STAGE_NOT_IN_YOUR_QUEUE");
+
+        ApiResponse decided = approve(legalId, approvers.lawyerToken(), Role.LAWYER,
+                stageVersion(legalId));
+        assertStatus(decided, 200);
+        assertThat(decided.body().get("status")).isEqualTo("DONE");
+    }
+
+    @Test
     void managerCannotApproveOwnRequestEvenWithApprovalRole() {
         Flow flow = bootstrapWithManager("STRATEGIC");
         grantOperatorRole(flow.managerId(), Role.B2B_HEAD);
@@ -123,6 +148,12 @@ class ApprovalDecisionIntegrationTest extends WeekThreeApiSupport {
                 idVersion(management));
         assertStatus(self, 403);
         assertThat(self.body().get("code")).isEqualTo("SELF_APPROVAL_FORBIDDEN");
+        // Отказ не меняет этап и не пишет решение.
+        assertThat(card(flow).body().get("status")).isEqualTo("IN_APPROVAL");
+        assertThat(stageOf(card(flow), "MGMT_APPROVAL").get("status")).isEqualTo("QUEUED");
+        assertThat(jdbc.queryForObject(
+                "select count(*) from approval_decision where stage_id = ?",
+                Integer.class, managementId)).isZero();
 
         ApiResponse decided = approve(managementId, flow.b2bHeadToken(), Role.B2B_HEAD,
                 idVersion(stageOf(card(flow), "MGMT_APPROVAL")));
