@@ -446,7 +446,7 @@ paths:
           required: false
           style: form
           explode: true
-          schema: {type: array, items: {type: string}}
+          schema: {type: array, items: {$ref: '#/components/schemas/RequestStatus'}}
         - {name: closedFrom, in: query, required: false, schema: {type: string, format: date}}
         - {name: closedTo, in: query, required: false, schema: {type: string, format: date}}
         - name: segment
@@ -617,6 +617,9 @@ components:
         size: {type: integer}
         totalElements: {type: integer, format: int64}
         totalPages: {type: integer}
+    RequestStatus:
+      type: string
+      enum: [DRAFT, DATA_CHECK, WITH_MANAGER, TECH_CHECK, IN_APPROVAL, REWORK, CONTRACT_SIGNING, IN_EXECUTION, ACTIVATED, CANCEL_REQUESTED, CLOSED, REJECTED, CANCELLED]
     RequestRevisionPage:
       type: object
       required: [content, page]

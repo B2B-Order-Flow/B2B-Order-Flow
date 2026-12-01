@@ -1,14 +1,32 @@
 import json
 from json import loads
+from pathlib import Path
 from urllib.parse import parse_qsl
 
 import httpx
 import pytest
+import yaml
 from httpx import ASGITransport
 
 from app.config import Settings
 from app.core_client import CoreClient
 from app.main import app, get_core_client
+
+
+def test_external_request_status_matches_core_contract():
+    root = Path(__file__).parents[2]
+    external = yaml.safe_load((root / "bff-gateway/openapi/external-api.yaml").read_text(encoding="utf-8"))
+    core = yaml.safe_load((root / "core-service/src/main/resources/openapi/core-api.yaml").read_text(encoding="utf-8"))
+    external_status = external["components"]["schemas"]["RequestStatus"]["enum"]
+    core_status = core["components"]["schemas"]["RequestStatus"]["enum"]
+    assert external_status == core_status
+
+    archive = external["paths"]["/api/v1/archive/requests"]["get"]
+    status = next(parameter for parameter in archive["parameters"] if parameter.get("name") == "status")
+    assert status["style"] == "form"
+    assert status["explode"] is True
+    assert status["schema"]["type"] == "array"
+    assert status["schema"]["items"]["$ref"] == "#/components/schemas/RequestStatus"
 
 
 @pytest.fixture
