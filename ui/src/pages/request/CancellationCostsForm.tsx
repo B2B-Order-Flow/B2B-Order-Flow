@@ -12,7 +12,7 @@ import type {
 } from '../../api/types';
 import { FieldRow, TextField } from '../../components/ui/FormField';
 import { sumMoney } from '../../lib/cancellation';
-import { formatMoney } from '../../lib/format';
+import { exceedsMoneyLimit, formatMoney } from '../../lib/format';
 import { texts } from '../../texts/ru';
 import { c } from '../../theme/tokens';
 import { normalizeMoney } from './TechResultForm';
@@ -66,6 +66,8 @@ export function CancellationCostsForm({
     setRows((list) => list.map((row) => (row.id === id ? { ...row, ...change } : row)));
   const total = sumMoney(rows.map((row) => normalizeMoney(row.amount)).filter((value) => value !== null));
 
+  const totalTooBig = exceedsMoneyLimit(total);
+
   const onSubmit = (event: FormEvent) => {
     event.preventDefault();
     const next: RowErrors = {};
@@ -76,11 +78,12 @@ export function CancellationCostsForm({
       if (!row.description.trim()) rowErrors.description = texts.common.required;
       if (!row.amount.trim()) rowErrors.amount = texts.common.required;
       else if (!amount) rowErrors.amount = texts.techResult.capexInvalid;
+      else if (exceedsMoneyLimit(amount)) rowErrors.amount = texts.common.moneyTooBig;
       if (rowErrors.description || rowErrors.amount || !amount) next[row.id] = rowErrors;
       else breakdown.push({ description: row.description.trim(), amount });
     });
     setErrors(next);
-    if (Object.keys(next).length > 0) return;
+    if (Object.keys(next).length > 0 || totalTooBig) return;
     save.mutate({
       amount: sumMoney(breakdown.map((line) => line.amount)),
       breakdown,
@@ -149,8 +152,13 @@ export function CancellationCostsForm({
           {t.addCost}
         </Button>
       </Box>
-      <Typography variant="subtitle1" data-testid="cost-total">
-        {t.total(formatMoney(total))}
+      <Typography
+        variant="subtitle1"
+        role={totalTooBig ? 'alert' : undefined}
+        sx={totalTooBig ? { color: c('sla-breach-text') } : undefined}
+        data-testid="cost-total"
+      >
+        {totalTooBig ? t.totalTooBig : t.total(formatMoney(total))}
       </Typography>
       {serverError ? (
         <Typography variant="caption" role="alert" sx={{ color: c('sla-breach-text') }}>

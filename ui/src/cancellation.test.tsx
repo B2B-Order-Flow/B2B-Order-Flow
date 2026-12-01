@@ -286,6 +286,45 @@ describe('Отмена клиентом после начала работ: за
     ]);
   });
 
+  it('длинное число не роняет форму: ошибка у позиции, запрос не уходит', async () => {
+    const fetchMock = open('SALES_MANAGER', manager, frozen(), [cancellation()]);
+    const user = userEvent.setup();
+    await user.type(await screen.findByTestId('cost-description-0'), 'Кабель');
+    await user.type(screen.getByTestId('cost-amount-0'), '1000000000000000000000');
+    expect(screen.getByTestId('cost-total')).toHaveTextContent(t.totalTooBig);
+    await user.click(screen.getByTestId('action-cancellation-costs'));
+    expect(screen.getByText(texts.common.moneyTooBig)).toBeInTheDocument();
+    expect(posts(fetchMock, '/costs')).toHaveLength(0);
+  });
+
+  it('сумма допустимых позиций больше предела — ошибка, после исправления запрос уходит', async () => {
+    const fetchMock = open('SALES_MANAGER', manager, frozen(), [cancellation()], {
+      'POST /cancellation-requests/x-1/costs': () => jsonResponse(200, cancellation({ ...costs, version: 4 })),
+    });
+    const user = userEvent.setup();
+    await user.type(await screen.findByTestId('cost-description-0'), 'Кабель');
+    await user.type(screen.getByTestId('cost-amount-0'), '999999999999,99');
+    await user.click(screen.getByTestId('cost-add'));
+    await user.type(screen.getByTestId('cost-description-1'), 'Выезд бригады');
+    await user.type(screen.getByTestId('cost-amount-1'), '0,01');
+    await user.click(screen.getByTestId('action-cancellation-costs'));
+    expect(screen.getByTestId('cost-total')).toHaveTextContent(t.totalTooBig);
+    expect(screen.queryByText(texts.common.moneyTooBig)).not.toBeInTheDocument();
+    expect(posts(fetchMock, '/costs')).toHaveLength(0);
+
+    await user.click(screen.getByTestId('cost-remove-1'));
+    await user.click(screen.getByTestId('action-cancellation-costs'));
+    await waitFor(() =>
+      expect(bodies(fetchMock, '/costs')).toEqual([
+        {
+          amount: '999999999999.99',
+          breakdown: [{ description: 'Кабель', amount: '999999999999.99' }],
+          version: 3,
+        },
+      ]),
+    );
+  });
+
   it('чужой менеджер затраты не вводит', async () => {
     open('SALES_MANAGER', person('u-other', ['SALES_MANAGER']), frozen(), [cancellation()]);
     expect(await screen.findByTestId('request-card-cancellation')).toBeInTheDocument();

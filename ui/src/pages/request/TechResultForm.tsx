@@ -12,6 +12,7 @@ import type { RequestView, StageView, TechResult, TechResultPayload } from '../.
 import { FieldRow, SelectField, TextField } from '../../components/ui/FormField';
 import { OptionCards } from '../../components/ui/OptionCards';
 import { Panel, PanelTitle } from '../../components/ui/Panel';
+import { exceedsMoneyLimit } from '../../lib/format';
 import { texts } from '../../texts/ru';
 import { c } from '../../theme/tokens';
 import { useRejectionReasons } from './useRejectionReasons';
@@ -23,7 +24,9 @@ const t = texts.techResult;
 export function normalizeMoney(value: string): string | null {
   const normalized = value.replace(/\s/g, '').replace(',', '.');
   if (!/^\d+(\.\d{1,2})?$/.test(normalized)) return null;
-  return Number(normalized).toFixed(2);
+  // Без Number: длинное число превратилось бы в «1e+21»
+  const [rubles = '0', kopecks = ''] = normalized.split('.');
+  return `${rubles.replace(/^0+(?=\d)/, '')}.${kopecks.padEnd(2, '0')}`;
 }
 
 type Errors = Partial<Record<'result' | 'capex' | 'constructionDays' | 'reasonCode' | 'comment', string>>;
@@ -58,6 +61,7 @@ export function TechResultForm({ request, stage }: { request: RequestView; stage
       const money = normalizeMoney(capex);
       if (!capex.trim()) next.capex = texts.common.required;
       else if (!money) next.capex = t.capexInvalid;
+      else if (exceedsMoneyLimit(money)) next.capex = texts.common.moneyTooBig;
       else payload.capex = money;
       if (!days.trim()) next.constructionDays = texts.common.required;
       else if (!/^\d+$/.test(days.trim()) || Number(days) < 1) next.constructionDays = t.daysInvalid;
