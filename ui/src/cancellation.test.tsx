@@ -1,6 +1,7 @@
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
+import { queryKeys } from './api/endpoints';
 import type { CancellationRequestView, RequestView, Role, UserView } from './api/types';
 import { cancelMethods, sumMoney } from './lib/cancellation';
 import { sessionStore } from './session/storage';
@@ -72,6 +73,11 @@ const reasons = {
   ],
 };
 
+let rendered: ReturnType<typeof renderApp>;
+/** Запрос на отмену обновился сам, пока открыто окно. */
+const refreshCancellation = () =>
+  act(() => rendered.queryClient.invalidateQueries({ queryKey: queryKeys.cancellations('r-1') }));
+
 function open(
   role: Role,
   user: UserView,
@@ -90,7 +96,7 @@ function open(
     'GET /dictionaries/cancel-reasons': () => jsonResponse(200, reasons),
     ...extra,
   });
-  renderApp('/requests/r-1');
+  rendered = renderApp('/requests/r-1');
   return fetchMock;
 }
 
@@ -435,9 +441,17 @@ describe('Отмена по инициативе оператора', () => {
     expect(bodies(fetchMock, '/withdraw')).toEqual([{ version: 3 }]);
   });
 
-  it('объективная причина (EC-22): клиент возражает, текст не обещает возврата заявки', async () => {
-    open('CLIENT_OWNER', client, frozen(), [byOperator({ reasonCode: 'CONNECTION_IMPOSSIBLE' })], {
-      'POST /cancellation-requests/x-1/reject': () => jsonResponse(200, byOperator()),
+  it('объективная причина (EC-22): до утверждения условий клиент отказаться не может', async () => {
+    open('CLIENT_OWNER', client, frozen(), [byOperator({ reasonCode: 'CONNECTION_IMPOSSIBLE' })]);
+    expect(await screen.findByTestId('cancellation-step')).toHaveTextContent(t.objectiveStep.client);
+    expect(screen.queryByTestId('action-cancellation-reject')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('action-cancellation-accept')).not.toBeInTheDocument();
+  });
+
+  it('объективная причина: после утверждения клиент отказывается, текст не обещает возврата заявки', async () => {
+    const approved = byOperator({ reasonCode: 'CONNECTION_IMPOSSIBLE', termsReady: true });
+    const fetchMock = open('CLIENT_OWNER', client, frozen(), [approved], {
+      'POST /cancellation-requests/x-1/reject': () => jsonResponse(200, approved),
     });
     const user = userEvent.setup();
     await user.click(await screen.findByTestId('action-cancellation-reject'));
@@ -445,6 +459,7 @@ describe('Отмена по инициативе оператора', () => {
     await user.type(screen.getByTestId('cancellation-comment'), 'Проверьте ещё раз');
     await user.click(screen.getByTestId('action-cancellation-reject-confirm'));
     expect(await screen.findByText(t.rejectedObjective)).toBeInTheDocument();
+    expect(bodies(fetchMock, '/reject')).toEqual([{ comment: 'Проверьте ещё раз', version: 3 }]);
   });
 
   describe('объективная причина: окончательная отмена руководителем (T21b)', () => {
@@ -477,8 +492,8 @@ describe('Отмена по инициативе оператора', () => {
     });
 
     it.each([
-      ['клиент отказался до утверждения', objective({ unilateralAvailable: true })],
-      ['срок истёк после утверждения', objective({ unilateralAvailable: true, termsReady: true })],
+      ['срок истёк до утверждения', objective({ unilateralAvailable: true })],
+      ['клиент отказался или срок истёк после утверждения', objective({ unilateralAvailable: true, termsReady: true })],
     ])('доступна: %s', async (_name, item) => {
       const fetchMock = open('B2B_HEAD', head, frozen(), [item], {
         'POST /cancellation-requests/x-1/approve': () =>
@@ -492,6 +507,57 @@ describe('Отмена по инициативе оператора', () => {
       await user.click(screen.getByTestId('action-cancellation-approve-unilateral-confirm'));
       expect(await screen.findByText(t.done['approve-unilateral'])).toBeInTheDocument();
       expect(bodies(fetchMock, '/approve')).toEqual([{ version: 3 }]);
+    });
+
+    describe('срок истёк, пока открыто окно «Утвердить отмену»', () => {
+      function openHead(start: CancellationRequestView) {
+        const server = { item: start };
+        const fetchMock = open('B2B_HEAD', head, frozen(), [], {
+          'GET /requests/r-1/cancellation-requests': () => jsonResponse(200, page([server.item])),
+          'POST /cancellation-requests/x-1/approve': (_url, init) =>
+            JSON.parse(String(init.body)).version === server.item.version
+              ? jsonResponse(200, { ...server.item, status: 'ACCEPTED', method: 'UNILATERAL' })
+              : jsonResponse(409, { code: 'VERSION_CONFLICT', retryable: false }),
+        });
+        return { server, fetchMock };
+      }
+      const expired = objective({ unilateralAvailable: true, version: 4 });
+
+      it('подтверждение уходит с версией открытия окна, при конфликте окно закрыто и запрос перечитан', async () => {
+        const { server, fetchMock } = openHead(objective({ unilateralAvailable: false }));
+        const user = userEvent.setup();
+        await user.click(await screen.findByTestId('action-cancellation-approve'));
+        server.item = expired;
+        await user.click(screen.getByTestId('action-cancellation-approve-confirm'));
+
+        expect(await screen.findByText(texts.errors.VERSION_CONFLICT!)).toBeInTheDocument();
+        await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+        expect(await screen.findByTestId('action-cancellation-approve-unilateral')).toBeInTheDocument();
+        expect(bodies(fetchMock, '/approve')).toEqual([{ version: 3 }]);
+      });
+
+      it('обновление данных под открытым окном не подменяет версию', async () => {
+        const { server, fetchMock } = openHead(objective({ unilateralAvailable: false }));
+        const user = userEvent.setup();
+        await user.click(await screen.findByTestId('action-cancellation-approve'));
+        server.item = objective({ unilateralAvailable: false, version: 4, reasonComment: 'Новая версия' });
+        await refreshCancellation();
+        await screen.findByText('Новая версия');
+        await user.click(screen.getByTestId('action-cancellation-approve-confirm'));
+        await waitFor(() => expect(bodies(fetchMock, '/approve')).toEqual([{ version: 3 }]));
+        await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+      });
+
+      it('обычное утверждение стало недоступно — окно закрывается само', async () => {
+        const { server, fetchMock } = openHead(objective({ unilateralAvailable: false }));
+        const user = userEvent.setup();
+        await user.click(await screen.findByTestId('action-cancellation-approve'));
+        server.item = expired;
+        await refreshCancellation();
+        await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+        expect(screen.getByTestId('action-cancellation-approve-unilateral')).toBeInTheDocument();
+        expect(posts(fetchMock, '/approve')).toHaveLength(0);
+      });
     });
 
     it('при другой причине признак кнопку не открывает', async () => {

@@ -30,7 +30,7 @@ import { c, radius } from '../../theme/tokens';
 import { CancellationCostsForm } from './CancellationCostsForm';
 import { dateAt } from './labels';
 import { useCancelReasons } from './useCancelReasons';
-import { useRequestAction } from './useRequestAction';
+import { isStale, useRequestAction } from './useRequestAction';
 
 const t = texts.cancellation;
 const VISIBLE = new Set(['CANCEL_REQUESTED', 'CANCELLED']);
@@ -118,7 +118,11 @@ type DecisionKind = 'accept' | 'withdraw' | 'approve' | 'approve-unilateral' | '
 
 function CancellationActions({ request, item }: { request: RequestView; item: CancellationRequestView }) {
   const { activeRole, user } = useSession();
-  const [dialog, setDialog] = useState<RefusalKind | DecisionKind | null>(null);
+  // Окно решения работает с запросом, каким он был при открытии: см. DecisionDialog
+  const [dialog, setDialog] = useState<{
+    kind: RefusalKind | DecisionKind;
+    opened: CancellationRequestView;
+  } | null>(null);
   const [editing, setEditing] = useState(false);
 
   const client = canCreateRequest(activeRole);
@@ -155,9 +159,12 @@ function CancellationActions({ request, item }: { request: RequestView; item: Ca
   }
   if (client) {
     if (item.initiator === 'CLIENT') buttons.push({ kind: 'withdraw', label: t.withdraw });
-    else if (ready || isObjective(item)) buttons.push({ kind: 'reject', label: t.clientReject });
+    // Отказ — только после утверждения условий, в том числе при объективной причине (business-process.md §11.5)
+    else if (ready) buttons.push({ kind: 'reject', label: t.clientReject });
     if (ready) buttons.push({ kind: 'accept', label: t.accept, primary: true });
   }
+  // Действие стало недоступно, пока окно было открыто (например, истёк срок ответа) — окно закрывается
+  if (dialog && !buttons.some((button) => button.kind === dialog.kind)) setDialog(null);
   if (buttons.length === 0) return null;
 
   const close = () => setDialog(null);
@@ -168,17 +175,17 @@ function CancellationActions({ request, item }: { request: RequestView; item: Ca
           <Button
             key={kind}
             variant={primary ? 'contained' : 'outlined'}
-            onClick={() => (kind === 'edit' ? setEditing(true) : setDialog(kind))}
+            onClick={() => (kind === 'edit' ? setEditing(true) : setDialog({ kind, opened: item }))}
             data-testid={kind === 'edit' ? 'action-cancellation-edit-costs' : `action-cancellation-${kind}`}
           >
             {label}
           </Button>
         ))}
       </Box>
-      {dialog === 'reject' || dialog === 'return' ? (
-        <RefusalDialog request={request} item={item} kind={dialog} onClose={close} />
+      {dialog?.kind === 'reject' || dialog?.kind === 'return' ? (
+        <RefusalDialog request={request} item={item} kind={dialog.kind} onClose={close} />
       ) : dialog ? (
-        <DecisionDialog request={request} item={item} kind={dialog} onClose={close} />
+        <DecisionDialog request={request} item={dialog.opened} kind={dialog.kind} onClose={close} />
       ) : null}
     </>
   );
@@ -247,8 +254,19 @@ function decisionText(kind: DecisionKind, item: CancellationRequestView): string
   }
 }
 
+/**
+ * Подтверждение решения. item — запрос на момент открытия окна: пользователь подтверждает то, что прочитал.
+ * Тело approve одно для T21 и T21b, поэтому от односторонней отмены из окна «Утвердить отмену» защищает
+ * версия: если запрос с тех пор изменился, ядро ответит конфликтом, окно закроется, запрос перечитается.
+ */
 function DecisionDialog({ request, item, kind, onClose }: DialogProps<DecisionKind>) {
-  const send = useRequestAction(request.id, () => DECISIONS[kind](item), t.done[kind], { onSuccess: onClose });
+  const send = useRequestAction(request.id, () => DECISIONS[kind](item), t.done[kind], {
+    onSuccess: onClose,
+    onError: (error) => {
+      if (isStale(error)) onClose();
+      return false;
+    },
+  });
   return (
     <Dialog open onClose={onClose} maxWidth="xs" fullWidth>
       <DialogTitle>{t.confirmTitle[kind]}</DialogTitle>

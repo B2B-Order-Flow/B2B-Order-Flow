@@ -14,6 +14,8 @@ const STALE_CODES = new Set([
   'CANCEL_AFTER_ACTIVATION',
 ]);
 
+export const isStale = (error: unknown) => isApiError(error) && STALE_CODES.has(error.code);
+
 /**
  * Действие над заявкой: после успеха кладёт ответ в кэш и показывает тост; при конфликте версии
  * или сменившемся статусе перечитывает заявку (api-contract.md §5.2–5.3, ui-requirements.md §10).
@@ -41,7 +43,7 @@ export function useRequestAction<TArgs>(
     },
     onError: (error, args) => {
       if (!options.onError?.(error, args)) notify.error(error);
-      if (isApiError(error) && STALE_CODES.has(error.code)) {
+      if (isStale(error)) {
         void queryClient.invalidateQueries({ queryKey: queryKeys.request(requestId) });
         void queryClient.invalidateQueries({ queryKey: queryKeys.stagesAll });
       }
