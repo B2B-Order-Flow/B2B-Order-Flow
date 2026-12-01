@@ -259,6 +259,8 @@ export const texts = {
     // Подписи кодов action из audit_log (ui-requirements.md §13, вопрос 4): действия, у которых
     // статус не меняется или важнее сам факт. Остальные показываются как переход статуса
     actions: {
+      REQUEST_DATA_CHECK_COMPLETED: '· проверка данных завершена',
+      REQUEST_COMMERCIAL_TERMS_SET: '· коммерческие условия зафиксированы',
       REQUEST_CONTRACT_SENT: '· договор отправлен клиенту',
       REQUEST_CONTRACT_CONCLUDED: '· договор заключён',
       REQUEST_OFFER_ACCEPTED: '· условия оферты приняты',
