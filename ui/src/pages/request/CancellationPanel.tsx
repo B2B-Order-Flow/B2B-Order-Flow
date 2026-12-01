@@ -102,7 +102,7 @@ function CancellationDetails({ request, item }: { request: RequestView; item: Ca
           ))}
         </Stack>
       ) : null}
-      {open ? <CancellationActions request={request} item={item} /> : null}
+      {open ? <CancellationActions key={`${item.id}-${activeRole}`} request={request} item={item} /> : null}
     </Panel>
   );
 }
@@ -118,32 +118,38 @@ type DecisionKind = 'accept' | 'withdraw' | 'approve' | 'approve-unilateral' | '
 
 function CancellationActions({ request, item }: { request: RequestView; item: CancellationRequestView }) {
   const { activeRole, user } = useSession();
-  // Окно решения работает с запросом, каким он был при открытии: см. DecisionDialog
+  // Окна решения и отказа работают с запросом, каким он был при открытии: см. DecisionDialog
   const [dialog, setDialog] = useState<{
     kind: RefusalKind | DecisionKind;
     opened: CancellationRequestView;
   } | null>(null);
-  const [editing, setEditing] = useState(false);
 
   const client = canCreateRequest(activeRole);
   const manager = activeRole === 'SALES_MANAGER' && Boolean(user) && request.managerId === user?.id;
   const head = activeRole === 'B2B_HEAD' && item.initiator === 'OPERATOR';
   const finance = activeRole === 'FINANCE_CONTROLLER' && needsCosts(item);
   const ready = Boolean(item.termsReady);
+  // Расчёт, с которого открыли форму затрат: его версия и уйдёт в ядро. Первый расчёт вводится сразу
+  const [costsOpened, setCostsOpened] = useState<CancellationRequestView | null>(
+    manager && needsCosts(item) && !item.costAmount ? item : null,
+  );
 
-  if (manager && needsCosts(item) && (editing || !item.costAmount)) {
+  if (manager && needsCosts(item) && costsOpened) {
     return (
       <CancellationCostsForm
+        key={costsOpened.version}
         request={request}
-        item={item}
-        onDone={() => setEditing(false)}
-        onCancel={item.costAmount ? () => setEditing(false) : undefined}
+        opened={costsOpened}
+        current={item}
+        onDone={() => setCostsOpened(null)}
+        onReload={() => setCostsOpened(item)}
+        onCancel={item.costAmount ? () => setCostsOpened(null) : undefined}
       />
     );
   }
 
   const buttons: { kind: RefusalKind | DecisionKind | 'edit'; label: string; primary?: boolean }[] = [];
-  if (manager && needsCosts(item)) buttons.push({ kind: 'edit', label: t.editCosts });
+  if (manager && needsCosts(item)) buttons.push({ kind: 'edit', label: item.costAmount ? t.editCosts : t.addCosts });
   if (manager && item.initiator === 'OPERATOR') buttons.push({ kind: 'withdraw', label: t.withdraw });
   if (finance && item.costAmount && !ready) {
     buttons.push({ kind: 'return', label: t.returnCosts });
@@ -175,7 +181,7 @@ function CancellationActions({ request, item }: { request: RequestView; item: Ca
           <Button
             key={kind}
             variant={primary ? 'contained' : 'outlined'}
-            onClick={() => (kind === 'edit' ? setEditing(true) : setDialog({ kind, opened: item }))}
+            onClick={() => (kind === 'edit' ? setCostsOpened(item) : setDialog({ kind, opened: item }))}
             data-testid={kind === 'edit' ? 'action-cancellation-edit-costs' : `action-cancellation-${kind}`}
           >
             {label}
@@ -183,7 +189,7 @@ function CancellationActions({ request, item }: { request: RequestView; item: Ca
         ))}
       </Box>
       {dialog?.kind === 'reject' || dialog?.kind === 'return' ? (
-        <RefusalDialog request={request} item={item} kind={dialog.kind} onClose={close} />
+        <RefusalDialog request={request} item={dialog.opened} kind={dialog.kind} onClose={close} />
       ) : dialog ? (
         <DecisionDialog request={request} item={dialog.opened} kind={dialog.kind} onClose={close} />
       ) : null}
@@ -198,7 +204,10 @@ interface DialogProps<K> {
   onClose: () => void;
 }
 
-/** Отказ клиента или руководителя и возврат суммы финансовым контролёром — с обязательным комментарием. */
+/**
+ * Отказ клиента или руководителя и возврат суммы финансовым контролёром — с обязательным комментарием.
+ * Как и в DecisionDialog, item — запрос на момент открытия: комментарий к старым условиям не уйдёт с новой версией.
+ */
 function RefusalDialog({ request, item, kind, onClose }: DialogProps<RefusalKind>) {
   const { activeRole } = useSession();
   const client = isCompanyRole(activeRole);
@@ -210,7 +219,13 @@ function RefusalDialog({ request, item, kind, onClose }: DialogProps<RefusalKind
         ? cancellationsApi.reject(item.id, { comment, version: item.version })
         : cancellationsApi.confirmCosts(item.id, { confirmed: false, comment, version: item.version }),
     kind === 'return' ? t.costsReturned : objective ? t.rejectedObjective : t.rejected,
-    { onSuccess: onClose },
+    {
+      onSuccess: onClose,
+      onError: (error) => {
+        if (isStale(error)) onClose();
+        return false;
+      },
+    },
   );
   const view =
     kind === 'return' ? t.returnDialog : objective ? t.objectiveDialog : client ? t.rejectDialog : t.headRejectDialog;

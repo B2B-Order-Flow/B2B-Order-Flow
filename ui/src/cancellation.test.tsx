@@ -331,6 +331,157 @@ describe('Отмена клиентом после начала работ: за
     );
   });
 
+  describe('расчёт обновился, пока форма открыта (вторая вкладка)', () => {
+    /** Сервер с проверкой версии: принимает расчёт только для текущей версии запроса. */
+    function openCosts(start: CancellationRequestView) {
+      const server = { item: start };
+      const fetchMock = open('SALES_MANAGER', manager, frozen(), [], {
+        'GET /requests/r-1/cancellation-requests': () => jsonResponse(200, page([server.item])),
+        'POST /cancellation-requests/x-1/costs': (_url, init) => {
+          const body = JSON.parse(String(init.body));
+          if (body.version !== server.item.version) {
+            return jsonResponse(409, { code: 'VERSION_CONFLICT', retryable: false });
+          }
+          server.item = {
+            ...server.item,
+            costAmount: body.amount,
+            costBreakdown: body.breakdown,
+            termsReady: false,
+            version: body.version + 1,
+          };
+          return jsonResponse(200, server.item);
+        },
+      });
+      return { server, fetchMock };
+    }
+    const fresh = cancellation({
+      costAmount: '70000.00',
+      costBreakdown: [{ description: 'Кабель и муфты', amount: '70000.00' }],
+      version: 4,
+    });
+
+    it('конфликт показан до отправки, старые позиции не уходят с новой версией', async () => {
+      const { server, fetchMock } = openCosts(cancellation(costs));
+      const user = userEvent.setup();
+      await user.click(await screen.findByTestId('action-cancellation-edit-costs'));
+      await user.clear(screen.getByTestId('cost-amount-0'));
+      await user.type(screen.getByTestId('cost-amount-0'), '50000');
+      server.item = fresh;
+      await refreshCancellation();
+
+      expect(await screen.findByTestId('cancellation-costs-conflict')).toBeInTheDocument();
+      expect(screen.getByTestId('cancellation-amount')).toHaveTextContent('70 000,00');
+      expect(screen.getByTestId('cost-amount-0')).toHaveValue('50000');
+      expect(screen.getByTestId('action-cancellation-costs')).toBeDisabled();
+      await user.type(screen.getByTestId('cost-amount-0'), '{Enter}');
+      expect(posts(fetchMock, '/costs')).toHaveLength(0);
+    });
+
+    it('форма открывается заново со свежими данными и сохраняет их с новой версией', async () => {
+      const { server, fetchMock } = openCosts(cancellation(costs));
+      const user = userEvent.setup();
+      await user.click(await screen.findByTestId('action-cancellation-edit-costs'));
+      server.item = fresh;
+      await refreshCancellation();
+      await user.click(await screen.findByTestId('action-cancellation-costs-reload'));
+
+      expect(screen.queryByTestId('cancellation-costs-conflict')).not.toBeInTheDocument();
+      expect(screen.getByTestId('cost-description-0')).toHaveValue('Кабель и муфты');
+      expect(screen.getByTestId('cost-amount-0')).toHaveValue('70000,00');
+      await user.click(screen.getByTestId('action-cancellation-costs'));
+      expect(await screen.findByText(t.costsSaved)).toBeInTheDocument();
+      expect(bodies(fetchMock, '/costs')).toEqual([
+        { amount: '70000.00', breakdown: [{ description: 'Кабель и муфты', amount: '70000.00' }], version: 4 },
+      ]);
+      await waitFor(() => expect(screen.queryByTestId('cancellation-costs')).not.toBeInTheDocument());
+    });
+
+    it('обновление узнали только из 409: уходит версия открытия, затем показан конфликт', async () => {
+      const { server, fetchMock } = openCosts(cancellation(costs));
+      const user = userEvent.setup();
+      await user.click(await screen.findByTestId('action-cancellation-edit-costs'));
+      server.item = fresh;
+      await user.click(screen.getByTestId('action-cancellation-costs'));
+      expect(await screen.findByTestId('cancellation-costs-conflict')).toBeInTheDocument();
+      expect(bodies(fetchMock, '/costs')).toEqual([expect.objectContaining({ amount: '45000.50', version: 3 })]);
+    });
+
+    it('первый расчёт: если его уже сохранили в другой вкладке, ввод не пропадает молча', async () => {
+      const { server } = openCosts(cancellation());
+      const user = userEvent.setup();
+      await user.type(await screen.findByTestId('cost-description-0'), 'Выезд бригады');
+      server.item = fresh;
+      await refreshCancellation();
+      expect(await screen.findByTestId('cancellation-costs-conflict')).toBeInTheDocument();
+      expect(screen.getByTestId('cost-description-0')).toHaveValue('Выезд бригады');
+    });
+
+    it('собственное сохранение конфликтом не считается', async () => {
+      openCosts(cancellation());
+      const user = userEvent.setup();
+      await user.type(await screen.findByTestId('cost-description-0'), 'Кабель');
+      await user.type(screen.getByTestId('cost-amount-0'), '100');
+      await user.click(screen.getByTestId('action-cancellation-costs'));
+      expect(await screen.findByTestId('action-cancellation-edit-costs')).toBeInTheDocument();
+      expect(screen.queryByTestId('cancellation-costs')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('cancellation-costs-conflict')).not.toBeInTheDocument();
+    });
+  });
+
+  it.each([
+    [
+      'финансовый контролёр возвращает сумму',
+      'FINANCE_CONTROLLER',
+      finance,
+      cancellation(costs),
+      'return',
+      '/confirm-costs',
+    ],
+    [
+      'клиент отказывается от отмены',
+      'CLIENT_OWNER',
+      client,
+      cancellation({ initiator: 'OPERATOR', reasonCode: 'DUPLICATE', termsReady: true }),
+      'reject',
+      '/reject',
+    ],
+    [
+      'руководитель отклоняет отмену',
+      'B2B_HEAD',
+      head,
+      cancellation({ initiator: 'OPERATOR', reasonCode: 'DUPLICATE' }),
+      'reject',
+      '/reject',
+    ],
+  ] as [string, Role, UserView, CancellationRequestView, 'return' | 'reject', string][])(
+    '%s: комментарий уходит с версией открытия окна, при конфликте окно закрыто и запрос перечитан',
+    async (_name, role, person, start, kind, path) => {
+      let item = start;
+      const fetchMock = open(role, person, frozen(), [], {
+        'GET /requests/r-1/cancellation-requests': () => jsonResponse(200, page([item])),
+        [`POST /cancellation-requests/x-1${path}`]: (_url, init) =>
+          JSON.parse(String(init.body)).version === item.version
+            ? jsonResponse(200, item)
+            : jsonResponse(409, { code: 'VERSION_CONFLICT', retryable: false }),
+      });
+      const user = userEvent.setup();
+      await user.click(await screen.findByTestId(`action-cancellation-${kind}`));
+      await user.type(screen.getByTestId('cancellation-comment'), 'Нет актов');
+      item = { ...start, version: 4, reasonComment: 'Новые условия' };
+      await refreshCancellation();
+      await screen.findByText('Новые условия');
+      const reads = () =>
+        fetchMock.mock.calls.filter(([url]) => String(url).includes('/requests/r-1/cancellation-requests')).length;
+      const before = reads();
+      await user.click(screen.getByTestId(`action-cancellation-${kind}-confirm`));
+
+      expect(await screen.findByText(texts.errors.VERSION_CONFLICT!)).toBeInTheDocument();
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+      expect(bodies(fetchMock, path)).toEqual([expect.objectContaining({ comment: 'Нет актов', version: 3 })]);
+      await waitFor(() => expect(reads()).toBeGreaterThan(before));
+    },
+  );
+
   it('чужой менеджер затраты не вводит', async () => {
     open('SALES_MANAGER', person('u-other', ['SALES_MANAGER']), frozen(), [cancellation()]);
     expect(await screen.findByTestId('request-card-cancellation')).toBeInTheDocument();

@@ -11,6 +11,7 @@ import type {
   RequestView,
 } from '../../api/types';
 import { FieldRow, TextField } from '../../components/ui/FormField';
+import { Notice } from '../../components/ui/Notice';
 import { sumMoney } from '../../lib/cancellation';
 import { exceedsMoneyLimit, formatMoney } from '../../lib/format';
 import { texts } from '../../texts/ru';
@@ -30,21 +31,27 @@ type RowErrors = Record<number, { description?: string; amount?: string }>;
 /**
  * Фактические затраты к компенсации (business-process.md §11.4): менеджер вводит позиции, сумма
  * считается по ним. Новый расчёт сбрасывает подтверждение финансового контролёра.
+ * opened — запрос, с которого открыли форму: уходит его версия. current — запрос сейчас; если он
+ * обновился, форма показывает конфликт и предлагает открыться заново, старые позиции не сохраняются.
  */
 export function CancellationCostsForm({
   request,
-  item,
+  opened,
+  current,
   onDone,
+  onReload,
   onCancel,
 }: {
   request: RequestView;
-  item: CancellationRequestView;
+  opened: CancellationRequestView;
+  current: CancellationRequestView;
   onDone: () => void;
+  onReload: () => void;
   onCancel?: () => void;
 }) {
   const [rows, setRows] = useState<Row[]>(() =>
-    item.costBreakdown?.length
-      ? item.costBreakdown.map((line, id) => ({
+    opened.costBreakdown?.length
+      ? opened.costBreakdown.map((line, id) => ({
           id,
           description: line.description,
           amount: line.amount.replace('.', ','),
@@ -55,10 +62,12 @@ export function CancellationCostsForm({
   const [errors, setErrors] = useState<RowErrors>({});
   const save = useRequestAction(
     request.id,
-    (payload: CancellationCostsPayload) => cancellationsApi.costs(item.id, payload),
+    (payload: CancellationCostsPayload) => cancellationsApi.costs(opened.id, payload),
     t.costsSaved,
     { onSuccess: onDone },
   );
+  // Собственное сохранение тоже меняет версию — это не конфликт
+  const conflict = current.version !== opened.version && !save.isPending && !save.isSuccess;
   const serverErrors = fieldErrors(save.error);
   const serverError = serverErrors.amount ?? serverErrors.breakdown;
 
@@ -70,6 +79,7 @@ export function CancellationCostsForm({
 
   const onSubmit = (event: FormEvent) => {
     event.preventDefault();
+    if (conflict) return;
     const next: RowErrors = {};
     const breakdown: CancellationCostItem[] = [];
     rows.forEach((row) => {
@@ -87,7 +97,7 @@ export function CancellationCostsForm({
     save.mutate({
       amount: sumMoney(breakdown.map((line) => line.amount)),
       breakdown,
-      version: item.version,
+      version: opened.version,
       ...(comment.trim() ? { comment: comment.trim() } : {}),
     });
   };
@@ -104,6 +114,20 @@ export function CancellationCostsForm({
       <Typography variant="body1" sx={{ color: c('text-secondary') }}>
         {t.costsIntro}
       </Typography>
+      {conflict ? (
+        <Notice
+          tone="warning"
+          title={t.costsConflictTitle}
+          testId="cancellation-costs-conflict"
+          action={
+            <Button variant="outlined" onClick={onReload} data-testid="action-cancellation-costs-reload">
+              {t.costsReload}
+            </Button>
+          }
+        >
+          {t.costsConflictText}
+        </Notice>
+      ) : null}
       {rows.map((row, index) => (
         <Box key={row.id} sx={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
           <FieldRow>
@@ -180,7 +204,13 @@ export function CancellationCostsForm({
             {texts.common.cancel}
           </Button>
         ) : null}
-        <Button type="submit" variant="contained" loading={save.isPending} data-testid="action-cancellation-costs">
+        <Button
+          type="submit"
+          variant="contained"
+          disabled={conflict}
+          loading={save.isPending}
+          data-testid="action-cancellation-costs"
+        >
           {t.saveCosts}
         </Button>
       </Box>
