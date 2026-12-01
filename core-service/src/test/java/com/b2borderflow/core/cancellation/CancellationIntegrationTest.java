@@ -150,7 +150,7 @@ class CancellationIntegrationTest extends WeekThreeApiSupport {
     }
 
     @Test
-    void objectiveReasonGivesHeadUnilateralCancellationAfterClientRejects() {
+    void objectiveReasonIsTwoStepAndClientRejectionOpensUnilateralCancellation() {
         Flow flow = contractConcludedNotStarted();
         ApiResponse created = post("/internal/v1/requests/" + flow.requestId() + "/cancellation-requests",
                 flow.managerToken(), Role.SALES_MANAGER,
@@ -158,19 +158,92 @@ class CancellationIntegrationTest extends WeekThreeApiSupport {
         assertStatus(created, 201);
         UUID cancellationId = UUID.fromString((String) created.body().get("id"));
 
-        ApiResponse rejected = post("/internal/v1/cancellation-requests/" + cancellationId + "/reject",
+        // До утверждения условий клиент ещё не может отклонить предложение.
+        ApiResponse prematureReject = post("/internal/v1/cancellation-requests/" + cancellationId + "/reject",
                 flow.clientToken(), Role.CLIENT_OWNER,
                 Map.of("comment", "Условия не принимаю", "version", number(created.body().get("version"))));
+        assertStatus(prematureReject, 409);
+        assertThat(prematureReject.body().get("code")).isEqualTo("ILLEGAL_TRANSITION");
+
+        // Первое утверждение только готовит условия и не отменяет заявку.
+        ApiResponse approved = post("/internal/v1/cancellation-requests/" + cancellationId + "/approve",
+                flow.b2bHeadToken(), Role.B2B_HEAD,
+                Map.of("version", number(created.body().get("version"))));
+        assertStatus(approved, 200);
+        assertThat(approved.body().get("termsReady")).isEqualTo(true);
+        assertThat(approved.body().get("method")).isEqualTo("AGREEMENT");
+        assertThat(approved.body().get("unilateralAvailable")).isEqualTo(false);
+        assertThat(card(flow).body().get("status")).isEqualTo("CANCEL_REQUESTED");
+
+        long approvedVersion = number(approved.body().get("version"));
+        ApiResponse rejected = post("/internal/v1/cancellation-requests/" + cancellationId + "/reject",
+                flow.clientToken(), Role.CLIENT_OWNER,
+                Map.of("comment", "Условия не принимаю", "version", approvedVersion));
         assertStatus(rejected, 200);
         // EC-22: при объективной причине отказ клиента не возвращает заявку.
         assertThat(card(flow).body().get("status")).isEqualTo("CANCEL_REQUESTED");
         assertThat(rejected.body().get("status")).isEqualTo("OPEN");
+        assertThat(rejected.body().get("unilateralAvailable")).isEqualTo(true);
+        long rejectedVersion = number(rejected.body().get("version"));
+        assertThat(rejectedVersion).isGreaterThan(approvedVersion);
+        assertThat(jdbc.queryForObject(
+                "select version from cancellation_request where id = ?", Long.class, cancellationId))
+                .isEqualTo(rejectedVersion);
+
+        // Подтверждение из старого окна не отменяет заявку.
+        ApiResponse staleApprove = post("/internal/v1/cancellation-requests/" + cancellationId + "/approve",
+                flow.b2bHeadToken(), Role.B2B_HEAD, Map.of("version", approvedVersion));
+        assertStatus(staleApprove, 409);
+        assertThat(staleApprove.body().get("code")).isEqualTo("VERSION_CONFLICT");
+        assertThat(card(flow).body().get("status")).isEqualTo("CANCEL_REQUESTED");
+
+        // Окончательная отмена — отдельным подтверждением с актуальной версией.
+        ApiResponse confirmed = post("/internal/v1/cancellation-requests/" + cancellationId + "/approve",
+                flow.b2bHeadToken(), Role.B2B_HEAD, Map.of("version", rejectedVersion));
+        assertStatus(confirmed, 200);
+        assertThat(confirmed.body().get("method")).isEqualTo("UNILATERAL");
+        assertThat(confirmed.body().get("status")).isEqualTo("ACCEPTED");
+        assertThat(card(flow).body().get("status")).isEqualTo("CANCELLED");
+    }
+
+    @Test
+    void objectiveReasonExpiryOpensUnilateralCancellationWithNewVersion() {
+        Flow flow = contractConcludedNotStarted();
+        ApiResponse created = post("/internal/v1/requests/" + flow.requestId() + "/cancellation-requests",
+                flow.managerToken(), Role.SALES_MANAGER,
+                Map.of("reasonCode", "CONNECTION_IMPOSSIBLE", "version", requestVersion(flow)));
+        assertStatus(created, 201);
+        UUID cancellationId = UUID.fromString((String) created.body().get("id"));
+        long createdVersion = number(created.body().get("version"));
 
         ApiResponse approved = post("/internal/v1/cancellation-requests/" + cancellationId + "/approve",
-                flow.b2bHeadToken(), Role.B2B_HEAD,
-                Map.of("version", number(rejected.body().get("version"))));
+                flow.b2bHeadToken(), Role.B2B_HEAD, Map.of("version", createdVersion));
         assertStatus(approved, 200);
-        assertThat(approved.body().get("method")).isEqualTo("UNILATERAL");
+        long approvedVersion = number(approved.body().get("version"));
+
+        expireResponseTimer(flow);
+        slaMonitor.processDueTimers();
+
+        assertThat(jdbc.queryForObject(
+                "select status from cancellation_request where id = ?", String.class, cancellationId))
+                .isEqualTo("OPEN");
+        assertThat(jdbc.queryForObject(
+                "select version from cancellation_request where id = ?", Long.class, cancellationId))
+                .isGreaterThan(approvedVersion);
+        assertThat(card(flow).body().get("status")).isEqualTo("CANCEL_REQUESTED");
+
+        ApiResponse staleApprove = post("/internal/v1/cancellation-requests/" + cancellationId + "/approve",
+                flow.b2bHeadToken(), Role.B2B_HEAD, Map.of("version", approvedVersion));
+        assertStatus(staleApprove, 409);
+        assertThat(staleApprove.body().get("code")).isEqualTo("VERSION_CONFLICT");
+        assertThat(card(flow).body().get("status")).isEqualTo("CANCEL_REQUESTED");
+
+        long currentVersion = jdbc.queryForObject(
+                "select version from cancellation_request where id = ?", Long.class, cancellationId);
+        ApiResponse confirmed = post("/internal/v1/cancellation-requests/" + cancellationId + "/approve",
+                flow.b2bHeadToken(), Role.B2B_HEAD, Map.of("version", currentVersion));
+        assertStatus(confirmed, 200);
+        assertThat(confirmed.body().get("status")).isEqualTo("ACCEPTED");
         assertThat(card(flow).body().get("status")).isEqualTo("CANCELLED");
     }
 
@@ -207,6 +280,26 @@ class CancellationIntegrationTest extends WeekThreeApiSupport {
                 Map.of("reasonCode", "CLIENT_UNAVAILABLE", "version", requestVersion(flow)));
         assertStatus(managerUnilateral, 409);
         assertThat(managerUnilateral.body().get("code")).isEqualTo("CANCEL_METHOD_NOT_ALLOWED");
+    }
+
+    @Test
+    void managerAtCommitmentLevelOneCannotCancelUnilaterallyAndCreatesAgreementRequest() {
+        Flow flow = contractConcludedNotStarted();
+        assertThat(card(flow).body().get("commitmentLevel")).isEqualTo(1);
+
+        ApiResponse unilateral = post("/internal/v1/requests/" + flow.requestId() + "/cancel",
+                flow.managerToken(), Role.SALES_MANAGER,
+                Map.of("reasonCode", "CLIENT_UNAVAILABLE", "version", requestVersion(flow)));
+        assertStatus(unilateral, 409);
+        assertThat(unilateral.body().get("code")).isEqualTo("CANCEL_METHOD_NOT_ALLOWED");
+
+        ApiResponse created = post("/internal/v1/requests/" + flow.requestId() + "/cancellation-requests",
+                flow.managerToken(), Role.SALES_MANAGER,
+                Map.of("reasonCode", "CLIENT_UNAVAILABLE", "version", requestVersion(flow)));
+        assertStatus(created, 201);
+        assertThat(created.body().get("initiator")).isEqualTo("OPERATOR");
+        assertThat(created.body().get("method")).isEqualTo("AGREEMENT");
+        assertThat(card(flow).body().get("status")).isEqualTo("CANCEL_REQUESTED");
     }
 
     @Test

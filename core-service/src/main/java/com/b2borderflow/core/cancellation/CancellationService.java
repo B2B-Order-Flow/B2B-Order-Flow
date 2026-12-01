@@ -376,10 +376,20 @@ public class CancellationService {
         }
 
         OffsetDateTime now = OffsetDateTime.now(clock);
-        cancellation.setApprovedBy(actor.id());
-        if ("CONNECTION_IMPOSSIBLE".equals(cancellation.getReasonCode())) {
-            // T21b: объективная причина — односторонняя отмена без компенсации.
+        boolean objective = "CONNECTION_IMPOSSIBLE".equals(cancellation.getReasonCode());
+        boolean unilateralReady = cancellation.getMethod() == CancellationMethod.UNILATERAL;
+        boolean alreadyApproved = cancellation.getApprovedBy() != null;
+
+        if (unilateralReady || alreadyApproved) {
+            if (!objective) {
+                throw ApiException.illegalTransition(
+                        "Условия уже утверждены; решение принимает клиент");
+            }
+            // T21b: второе подтверждение с актуальной версией — окончательная
+            // односторонняя отмена без компенсации. Первое подтверждение только
+            // выставляет условия готовыми и оставляет заявку в CANCEL_REQUESTED.
             cancellation.setMethod(CancellationMethod.UNILATERAL);
+            cancellation.setApprovedBy(actor.id());
             cancellation.setStatus(CancellationStatus.ACCEPTED);
             cancellation.setResolvedAt(now);
             cancellationRepository.saveAndFlush(cancellation);
@@ -393,10 +403,11 @@ public class CancellationService {
             return toView(cancellation, request, actor);
         }
 
+        cancellation.setApprovedBy(actor.id());
         cancellationRepository.saveAndFlush(cancellation);
         auditService.record(actor, request.getCompanyId(), request.getId(),
                 AuditAction.CANCELLATION_APPROVED, "CANCELLATION_REQUEST", cancellation.getId(),
-                null, null, null, Map.of("transition", "T21"));
+                null, null, null, Map.of("transition", "T21", "termsReady", true));
         notificationService.notifyAuthor(request, NotificationEvent.CANCEL_TERMS_READY,
                 Map.of("cancellationId", cancellation.getId().toString()));
         return toView(cancellation, request, actor);
@@ -412,6 +423,10 @@ public class CancellationService {
         requireOpen(cancellation);
         requireVersion(cancellation, action.getVersion());
 
+        if (cancellation.getMethod() == CancellationMethod.UNILATERAL) {
+            throw ApiException.illegalTransition(
+                    "Запрос переведён в одностороннюю отмену; условия клиентом не принимаются");
+        }
         if (cancellation.getInitiator() == CancellationInitiator.OPERATOR) {
             if (cancellation.getApprovedBy() == null) {
                 throw ApiException.illegalTransition(
@@ -465,18 +480,32 @@ public class CancellationService {
         }
 
         OffsetDateTime now = OffsetDateTime.now(clock);
-        if (client && "CONNECTION_IMPOSSIBLE".equals(cancellation.getReasonCode())) {
-            // EC-22: объективная причина — отказ клиента не возвращает заявку,
-            // решение принимает руководитель B2B (T21b или T22).
-            auditService.record(actor, request.getCompanyId(), request.getId(),
-                    AuditAction.CANCELLATION_REJECTED, "CANCELLATION_REQUEST", cancellation.getId(),
-                    null, null, comment, Map.of("transition", "T22", "decision", "AWAITING_HEAD"));
-            notificationService.notifyRoles(Set.of(Role.B2B_HEAD, Role.COORDINATOR), request,
-                    NotificationEvent.STATUS_CHANGED,
-                    Map.of("cancellationId", cancellation.getId().toString(),
-                            "comment", comment,
-                            "status", request.getStatus().name()));
-            return toView(cancellation, request, actor);
+        if (client) {
+            if (cancellation.getApprovedBy() == null) {
+                // EC-22: до утверждения условий клиент ещё не получил предложение отмены.
+                throw ApiException.illegalTransition(
+                        "Условия отмены ещё не утверждены руководителем B2B");
+            }
+            if ("CONNECTION_IMPOSSIBLE".equals(cancellation.getReasonCode())) {
+                // EC-22: объективная причина — отказ клиента не возвращает заявку.
+                // Запрос переходит в новое состояние «доступна односторонняя отмена»;
+                // версия растёт, чтобы подтверждение из старого окна получило конфликт.
+                cancellation.setMethod(CancellationMethod.UNILATERAL);
+                cancellationRepository.saveAndFlush(cancellation);
+                auditService.record(actor, request.getCompanyId(), request.getId(),
+                        AuditAction.CANCELLATION_REJECTED, "CANCELLATION_REQUEST", cancellation.getId(),
+                        null, null, comment, Map.of(
+                                "transition", "T22",
+                                "decision", "AWAITING_HEAD",
+                                "unilateralAvailable", true));
+                notificationService.notifyRoles(Set.of(Role.B2B_HEAD, Role.COORDINATOR), request,
+                        NotificationEvent.STATUS_CHANGED,
+                        Map.of("cancellationId", cancellation.getId().toString(),
+                                "comment", comment,
+                                "unilateralAvailable", true,
+                                "status", request.getStatus().name()));
+                return toView(cancellation, request, actor);
+            }
         }
 
         cancellation.setStatus(CancellationStatus.REJECTED);
@@ -581,10 +610,25 @@ public class CancellationService {
             return;
         }
         // Инициатива оператора: не снимаем запрос, а эскалируем руководителю B2B.
+        boolean objective = "CONNECTION_IMPOSSIBLE".equals(cancellation.getReasonCode());
+        if (objective) {
+            // EC-22/T21b: клиент не ответил в срок — руководитель B2B может закрыть
+            // заявку односторонне. Новое состояние и версия фиксируются здесь,
+            // чтобы подтверждение из старого окна получило VERSION_CONFLICT.
+            cancellation.setMethod(CancellationMethod.UNILATERAL);
+            cancellationRepository.saveAndFlush(cancellation);
+            auditService.recordSystem(request.getCompanyId(), requestId,
+                    AuditAction.CANCELLATION_EXPIRED, "CANCELLATION_REQUEST", cancellation.getId(),
+                    RequestStatus.CANCEL_REQUESTED.name(), request.getStatus().name(), null,
+                    Map.of("transition", "T22",
+                            "decision", "AWAITING_HEAD",
+                            "unilateralAvailable", true));
+        }
         notificationService.notifyRoles(Set.of(Role.B2B_HEAD, Role.COORDINATOR), request,
                 NotificationEvent.CONTROL_DEADLINE_BREACH,
                 Map.of("deadlineKind", SlaTimerKind.CANCEL_RESPONSE.name(),
                         "cancellationId", cancellation.getId().toString(),
+                        "unilateralAvailable", objective,
                         "status", request.getStatus().name()));
         auditService.recordSystem(request.getCompanyId(), requestId,
                 AuditAction.CONTROL_DEADLINE_BREACH_RECORDED, "CANCELLATION_REQUEST",
@@ -609,8 +653,9 @@ public class CancellationService {
         if (coordinator && level == 0) {
             return;
         }
-        if (manager && level <= 1 && request.getCommitmentLevel() <= 1) {
-            // Менеджер отменяет по просьбе клиента до начала работ (roles.md, 6.3, сноска 6).
+        if (manager && level == 0) {
+            // Менеджер отменяет по просьбе клиента только до заключения договора.
+            // На уровнях 1–2 действует T20: запрос на отмену по соглашению (status-model.md, 6.3).
             return;
         }
         throw new ApiException(ErrorCode.CANCEL_METHOD_NOT_ALLOWED,
@@ -777,19 +822,33 @@ public class CancellationService {
         if (!clientView) {
             view.costFixedBy(cancellation.getCostFixedBy())
                     .costConfirmedBy(cancellation.getCostConfirmedBy())
-                    .approvedBy(cancellation.getApprovedBy());
+                    .approvedBy(cancellation.getApprovedBy())
+                    .unilateralAvailable(unilateralAvailable(cancellation));
         }
         return view;
     }
 
     private static boolean termsReady(CancellationRequest cancellation) {
-        if (cancellation.getStatus() != CancellationStatus.OPEN) {
+        if (cancellation.getStatus() != CancellationStatus.OPEN
+                || cancellation.getMethod() == CancellationMethod.UNILATERAL) {
             return false;
         }
         if (cancellation.getInitiator() == CancellationInitiator.OPERATOR) {
             return cancellation.getApprovedBy() != null;
         }
         return cancellation.getLevelAtRequest() < 2 || cancellation.getCostConfirmedBy() != null;
+    }
+
+    /**
+     * EC-22/T21b: после отказа клиента или истечения CANCEL_RESPONSE запрос
+     * остаётся OPEN, но переходит в односторонний способ; руководитель B2B
+     * завершает его отдельным подтверждением с актуальной версией.
+     */
+    private static boolean unilateralAvailable(CancellationRequest cancellation) {
+        return cancellation.getStatus() == CancellationStatus.OPEN
+                && cancellation.getMethod() == CancellationMethod.UNILATERAL
+                && cancellation.getInitiator() == CancellationInitiator.OPERATOR
+                && "CONNECTION_IMPOSSIBLE".equals(cancellation.getReasonCode());
     }
 
     // --- загрузка и проверки ---
