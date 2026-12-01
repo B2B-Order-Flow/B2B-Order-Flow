@@ -15,7 +15,13 @@ import { ErrorState, LoadingState } from '../../components/states';
 import { CommentDialog } from '../../components/ui/CommentDialog';
 import { Notice } from '../../components/ui/Notice';
 import { KeyValueGrid, Panel, PanelTitle } from '../../components/ui/Panel';
-import { cancellationStep, isObjective, needsCosts } from '../../lib/cancellation';
+import {
+  canApproveTerms,
+  canApproveUnilaterally,
+  cancellationStep,
+  isObjective,
+  needsCosts,
+} from '../../lib/cancellation';
 import { formatMoney } from '../../lib/format';
 import { canCreateRequest, isCompanyRole } from '../../session/roles';
 import { useSession } from '../../session/SessionProvider';
@@ -69,7 +75,7 @@ function CancellationDetails({ request, item }: { request: RequestView; item: Ca
       <PanelTitle>{open ? t.panelTitle : t.resultTitle}</PanelTitle>
       {open ? (
         <Notice tone="waiting" testId="cancellation-step">
-          {isObjective(item) && !item.termsReady ? t.objectiveStep[side] : t.step[side][cancellationStep(item)]}
+          {stepText(item, side)}
         </Notice>
       ) : null}
       <KeyValueGrid items={items} />
@@ -101,8 +107,14 @@ function CancellationDetails({ request, item }: { request: RequestView; item: Ca
   );
 }
 
+function stepText(item: CancellationRequestView, side: 'client' | 'operator'): string {
+  if (side === 'operator' && canApproveUnilaterally(item)) return t.unilateralStep;
+  if (isObjective(item) && !item.termsReady) return t.objectiveStep[side];
+  return t.step[side][cancellationStep(item)];
+}
+
 type RefusalKind = 'reject' | 'return';
-type DecisionKind = 'accept' | 'withdraw' | 'approve' | 'confirm';
+type DecisionKind = 'accept' | 'withdraw' | 'approve' | 'approve-unilateral' | 'confirm';
 
 function CancellationActions({ request, item }: { request: RequestView; item: CancellationRequestView }) {
   const { activeRole, user } = useSession();
@@ -135,8 +147,11 @@ function CancellationActions({ request, item }: { request: RequestView; item: Ca
   }
   if (head) {
     buttons.push({ kind: 'reject', label: t.headReject });
-    // Объективную причину руководитель утверждает и после отказа клиента (T21b)
-    if (!ready || isObjective(item)) buttons.push({ kind: 'approve', label: t.approve, primary: true });
+    if (canApproveUnilaterally(item)) {
+      buttons.push({ kind: 'approve-unilateral', label: t.approveUnilateral, primary: true });
+    } else if (canApproveTerms(item)) {
+      buttons.push({ kind: 'approve', label: t.approve, primary: true });
+    }
   }
   if (client) {
     if (item.initiator === 'CLIENT') buttons.push({ kind: 'withdraw', label: t.withdraw });
@@ -212,6 +227,8 @@ const DECISIONS: Record<DecisionKind, (item: CancellationRequestView) => Promise
   accept: (item) => cancellationsApi.accept(item.id, item.version),
   withdraw: (item) => cancellationsApi.withdraw(item.id, item.version),
   approve: (item) => cancellationsApi.approve(item.id, item.version),
+  // Та же операция: T21 или T21b выбирает ядро
+  'approve-unilateral': (item) => cancellationsApi.approve(item.id, item.version),
   confirm: (item) => cancellationsApi.confirmCosts(item.id, { confirmed: true, version: item.version }),
 };
 
@@ -220,7 +237,9 @@ function decisionText(kind: DecisionKind, item: CancellationRequestView): string
     case 'accept':
       return item.costAmount ? t.acceptWithCosts(formatMoney(item.costAmount)) : t.acceptText;
     case 'approve':
-      return isObjective(item) ? t.approveObjectiveText : t.approveText;
+      return t.approveText;
+    case 'approve-unilateral':
+      return t.approveUnilateralText;
     case 'confirm':
       return t.confirmCostsText(formatMoney(item.costAmount));
     case 'withdraw':
@@ -244,7 +263,7 @@ function DecisionDialog({ request, item, kind, onClose }: DialogProps<DecisionKi
         </Button>
         <Button
           variant="contained"
-          color={kind === 'accept' ? 'error' : 'primary'}
+          color={kind === 'accept' || kind === 'approve-unilateral' ? 'error' : 'primary'}
           loading={send.isPending}
           onClick={() => send.mutate(undefined)}
           data-testid={`action-cancellation-${kind}-confirm`}

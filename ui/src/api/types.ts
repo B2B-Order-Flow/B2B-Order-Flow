@@ -480,6 +480,11 @@ export interface CancellationRequestView {
   resolvedAt?: string;
   /** Условия готовы: сумма подтверждена финансовым контролёром или отмена утверждена руководителем. */
   termsReady?: boolean;
+  /**
+   * T21b доступен: причина CONNECTION_IMPOSSIBLE, клиент отказался или истёк срок CANCEL_RESPONSE.
+   * Предложение для контракта ядра (#86), только ролям оператора. Пока ядро поле не отдаёт, его нет.
+   */
+  unilateralAvailable?: boolean;
   version: number;
 }
 

@@ -447,11 +447,58 @@ describe('Отмена по инициативе оператора', () => {
     expect(await screen.findByText(t.rejectedObjective)).toBeInTheDocument();
   });
 
-  it('объективная причина: руководитель может утвердить и после готовности условий (T21b)', async () => {
-    open('B2B_HEAD', head, frozen(), [byOperator({ reasonCode: 'CONNECTION_IMPOSSIBLE', termsReady: true })]);
-    const user = userEvent.setup();
-    await user.click(await screen.findByTestId('action-cancellation-approve'));
-    expect(screen.getByText(t.approveObjectiveText)).toBeInTheDocument();
+  describe('объективная причина: окончательная отмена руководителем (T21b)', () => {
+    const objective = (patch: Partial<CancellationRequestView> = {}) =>
+      byOperator({ reasonCode: 'CONNECTION_IMPOSSIBLE', ...patch });
+
+    it.each([
+      ['условия не утверждены', objective({ unilateralAvailable: false })],
+      ['условия утверждены, клиент думает', objective({ unilateralAvailable: false, termsReady: true })],
+      ['ядро не отдаёт признак', objective()],
+    ])('до ответа клиента и истечения срока скрыта: %s', async (_name, item) => {
+      open('B2B_HEAD', head, frozen(), [item]);
+      expect(await screen.findByTestId('request-card-cancellation')).toBeInTheDocument();
+      expect(screen.getByTestId('action-cancellation-reject')).toBeInTheDocument();
+      expect(screen.queryByTestId('action-cancellation-approve-unilateral')).not.toBeInTheDocument();
+    });
+
+    it('без признака от ядра нет и обычного утверждения: оно отменило бы заявку сразу', async () => {
+      open('B2B_HEAD', head, frozen(), [objective()]);
+      expect(await screen.findByTestId('request-card-cancellation')).toBeInTheDocument();
+      expect(screen.queryByTestId('action-cancellation-approve')).not.toBeInTheDocument();
+    });
+
+    it('до ответа клиента руководитель утверждает условия обычным путём (T21)', async () => {
+      open('B2B_HEAD', head, frozen(), [objective({ unilateralAvailable: false })]);
+      const user = userEvent.setup();
+      await user.click(await screen.findByTestId('action-cancellation-approve'));
+      expect(screen.getByText(t.approveText)).toBeInTheDocument();
+      expect(screen.queryByText(t.approveUnilateralText)).not.toBeInTheDocument();
+    });
+
+    it.each([
+      ['клиент отказался до утверждения', objective({ unilateralAvailable: true })],
+      ['срок истёк после утверждения', objective({ unilateralAvailable: true, termsReady: true })],
+    ])('доступна: %s', async (_name, item) => {
+      const fetchMock = open('B2B_HEAD', head, frozen(), [item], {
+        'POST /cancellation-requests/x-1/approve': () =>
+          jsonResponse(200, objective({ status: 'ACCEPTED', method: 'UNILATERAL', version: 4 })),
+      });
+      const user = userEvent.setup();
+      expect(await screen.findByTestId('cancellation-step')).toHaveTextContent(t.unilateralStep);
+      expect(screen.queryByTestId('action-cancellation-approve')).not.toBeInTheDocument();
+      await user.click(screen.getByTestId('action-cancellation-approve-unilateral'));
+      expect(screen.getByText(t.approveUnilateralText)).toBeInTheDocument();
+      await user.click(screen.getByTestId('action-cancellation-approve-unilateral-confirm'));
+      expect(await screen.findByText(t.done['approve-unilateral'])).toBeInTheDocument();
+      expect(bodies(fetchMock, '/approve')).toEqual([{ version: 3 }]);
+    });
+
+    it('при другой причине признак кнопку не открывает', async () => {
+      open('B2B_HEAD', head, frozen(), [byOperator({ unilateralAvailable: true })]);
+      expect(await screen.findByTestId('action-cancellation-approve')).toBeInTheDocument();
+      expect(screen.queryByTestId('action-cancellation-approve-unilateral')).not.toBeInTheDocument();
+    });
   });
 });
 

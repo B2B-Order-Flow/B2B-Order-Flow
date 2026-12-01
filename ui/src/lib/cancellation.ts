@@ -29,6 +29,17 @@ export const needsCosts = (item: CancellationRequestView) => item.initiator === 
 export const isObjective = (item: CancellationRequestView) =>
   item.initiator === 'OPERATOR' && item.reasonCode === 'CONNECTION_IMPOSSIBLE';
 
+/** Окончательная отмена руководителем без согласия клиента (T21b): доступность считает ядро. */
+export const canApproveUnilaterally = (item: CancellationRequestView) =>
+  isObjective(item) && item.unilateralAvailable === true;
+
+/**
+ * Обычное утверждение условий (T21): дальше решает клиент. При объективной причине ядро без признака
+ * unilateralAvailable отменяет заявку сразу, до ответа клиента, поэтому без него кнопки нет.
+ */
+export const canApproveTerms = (item: CancellationRequestView) =>
+  item.initiator === 'OPERATOR' && !item.termsReady && (!isObjective(item) || item.unilateralAvailable === false);
+
 export type CancellationStep = 'COSTS' | 'CONFIRM_COSTS' | 'HEAD' | 'CLIENT';
 
 /** Чей ход в открытом запросе. */
