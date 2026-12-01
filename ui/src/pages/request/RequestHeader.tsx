@@ -23,6 +23,7 @@ import { canCreateRequest, isCompanyRole } from '../../session/roles';
 import { useSession } from '../../session/SessionProvider';
 import { texts } from '../../texts/ru';
 import { c } from '../../theme/tokens';
+import { CancelAction } from './CancelAction';
 import { managerLabel, submittedLabel } from './labels';
 import { useRequestAction } from './useRequestAction';
 import { WorkflowActions } from './WorkflowActions';
@@ -79,6 +80,7 @@ export function RequestHeader({ request }: { request: RequestView }) {
           {t.acceptOffer}
         </Button>
       ) : null}
+      <CancelAction request={request} />
       <WorkflowActions request={request} />
     </>
   );
@@ -106,7 +108,18 @@ export function RequestHeader({ request }: { request: RequestView }) {
             ))}
           </Box>
         </Stack>
-        <Box sx={{ display: 'flex', gap: '10px', flexShrink: 0 }}>{actions}</Box>
+        <Box
+          sx={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            justifyContent: 'flex-end',
+            gap: '10px',
+            flexShrink: 0,
+            maxWidth: '60%',
+          }}
+        >
+          {actions}
+        </Box>
       </Box>
       {assignOpen ? <AssignManagerDialog request={request} onClose={() => setAssignOpen(false)} /> : null}
       {offerOpen ? <AcceptOfferDialog request={request} onClose={() => setOfferOpen(false)} /> : null}

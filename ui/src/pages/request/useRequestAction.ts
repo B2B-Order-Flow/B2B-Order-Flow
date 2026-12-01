@@ -4,6 +4,16 @@ import { isApiError } from '../../api/errors';
 import type { RequestView } from '../../api/types';
 import { useNotify } from '../../components/Notifier';
 
+// Состояние заявки изменилось, пока её смотрели: экран нужно перечитать
+const STALE_CODES = new Set([
+  'VERSION_CONFLICT',
+  'ILLEGAL_TRANSITION',
+  'STAGE_ALREADY_DECIDED',
+  'CANCEL_METHOD_NOT_ALLOWED',
+  'CANCEL_REQUEST_EXISTS',
+  'CANCEL_AFTER_ACTIVATION',
+]);
+
 /**
  * Действие над заявкой: после успеха кладёт ответ в кэш и показывает тост; при конфликте версии
  * или сменившемся статусе перечитывает заявку (api-contract.md §5.2–5.3, ui-requirements.md §10).
@@ -31,10 +41,7 @@ export function useRequestAction<TArgs>(
     },
     onError: (error, args) => {
       if (!options.onError?.(error, args)) notify.error(error);
-      if (
-        isApiError(error) &&
-        ['VERSION_CONFLICT', 'ILLEGAL_TRANSITION', 'STAGE_ALREADY_DECIDED'].includes(error.code)
-      ) {
+      if (isApiError(error) && STALE_CODES.has(error.code)) {
         void queryClient.invalidateQueries({ queryKey: queryKeys.request(requestId) });
         void queryClient.invalidateQueries({ queryKey: queryKeys.stagesAll });
       }

@@ -400,6 +400,89 @@ export interface ContractConcludedPayload {
   version: number;
 }
 
+/** Проблема на объекте (T15): EC-11 или EC-22. */
+export type StageProblem = 'NO_ACCESS' | 'CONNECTION_IMPOSSIBLE';
+
+export interface StageProblemPayload {
+  problem: StageProblem;
+  comment: string;
+  version: number;
+}
+
+/** Просьба клиента изменить условия до подписания (T12). */
+export interface ContractChangeRequestPayload {
+  comment: string;
+  version: number;
+}
+
+/** Претензия клиента до приёмки (T17). */
+export interface DefectClaimPayload {
+  reason: string;
+  version: number;
+}
+
+// Отмена заявки — неделя 3 (core-api.yaml, Cancellation; api-contract.md §6.6)
+export type CancellationInitiator = 'CLIENT' | 'OPERATOR';
+export type CancellationMethod = 'UNILATERAL' | 'AGREEMENT';
+export type CancellationStatus = 'OPEN' | 'ACCEPTED' | 'WITHDRAWN' | 'REJECTED' | 'EXPIRED';
+
+/** Причина отмены (T19) или запроса на отмену (T20); version — версия заявки. */
+export interface CancellationReasonPayload {
+  reasonCode: string;
+  comment?: string;
+  version: number;
+}
+
+export interface CancellationCostItem {
+  description: string;
+  amount: string;
+}
+
+/** version здесь и ниже — версия запроса на отмену, а не заявки. */
+export interface CancellationCostsPayload {
+  amount: string;
+  breakdown: CancellationCostItem[];
+  comment?: string;
+  version: number;
+}
+
+export interface ConfirmCostsPayload {
+  confirmed: boolean;
+  /** Обязателен при confirmed = false. */
+  comment?: string;
+  version: number;
+}
+
+export interface CancellationRejectPayload {
+  comment: string;
+  version: number;
+}
+
+/** Запрос на отмену. Служебные поля (кто зафиксировал, подтвердил, утвердил) — только ролям оператора. */
+export interface CancellationRequestView {
+  id: string;
+  requestId: string;
+  requestStatus: RequestStatus;
+  initiator: CancellationInitiator;
+  method: CancellationMethod;
+  levelAtRequest: number;
+  status: CancellationStatus;
+  reasonCode: string;
+  reasonComment?: string;
+  previousStatus?: RequestStatus;
+  costAmount?: string;
+  costBreakdown?: CancellationCostItem[];
+  costFixedBy?: string;
+  costConfirmedBy?: string;
+  approvedBy?: string;
+  requestedBy?: string;
+  requestedAt: string;
+  resolvedAt?: string;
+  /** Условия готовы: сумма подтверждена финансовым контролёром или отмена утверждена руководителем. */
+  termsReady?: boolean;
+  version: number;
+}
+
 export interface TechResultPayload {
   result: TechResult;
   capex?: string;

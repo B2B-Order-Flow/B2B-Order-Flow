@@ -1,0 +1,257 @@
+import Box from '@mui/material/Box';
+import Button from '@mui/material/Button';
+import Dialog from '@mui/material/Dialog';
+import DialogActions from '@mui/material/DialogActions';
+import DialogContent from '@mui/material/DialogContent';
+import DialogTitle from '@mui/material/DialogTitle';
+import Stack from '@mui/material/Stack';
+import Typography from '@mui/material/Typography';
+import { useQuery } from '@tanstack/react-query';
+import { useState } from 'react';
+import { cancellationsApi, queryKeys } from '../../api/endpoints';
+import { fieldErrors } from '../../api/errors';
+import type { CancellationRequestView, RequestView } from '../../api/types';
+import { ErrorState, LoadingState } from '../../components/states';
+import { CommentDialog } from '../../components/ui/CommentDialog';
+import { Notice } from '../../components/ui/Notice';
+import { KeyValueGrid, Panel, PanelTitle } from '../../components/ui/Panel';
+import { cancellationStep, isObjective, needsCosts } from '../../lib/cancellation';
+import { formatMoney } from '../../lib/format';
+import { canCreateRequest, isCompanyRole } from '../../session/roles';
+import { useSession } from '../../session/SessionProvider';
+import { texts } from '../../texts/ru';
+import { c, radius } from '../../theme/tokens';
+import { CancellationCostsForm } from './CancellationCostsForm';
+import { dateAt } from './labels';
+import { useCancelReasons } from './useCancelReasons';
+import { useRequestAction } from './useRequestAction';
+
+const t = texts.cancellation;
+const VISIBLE = new Set(['CANCEL_REQUESTED', 'CANCELLED']);
+
+/**
+ * Запрос на отмену в карточке (ui-requirements.md §9.4): кто и почему отменяет, сумма затрат, чей ход
+ * и действия активной роли. Для отменённой заявки — итог.
+ */
+export function CancellationPanel({ request }: { request: RequestView }) {
+  const enabled = VISIBLE.has(request.status);
+  const query = useQuery({
+    queryKey: queryKeys.cancellations(request.id),
+    queryFn: () => cancellationsApi.list(request.id),
+    enabled,
+  });
+  if (!enabled) return null;
+  if (query.isPending) return <LoadingState />;
+  if (query.isError) return <ErrorState error={query.error} onRetry={() => void query.refetch()} />;
+
+  // Новые сверху: у заявки в «Запросе на отмену» нужен открытый, у отменённой — принятый
+  const wanted = request.status === 'CANCEL_REQUESTED' ? 'OPEN' : 'ACCEPTED';
+  const item = query.data.content.find((entry) => entry.status === wanted);
+  return item ? <CancellationDetails request={request} item={item} /> : null;
+}
+
+function CancellationDetails({ request, item }: { request: RequestView; item: CancellationRequestView }) {
+  const { activeRole } = useSession();
+  const reasons = useCancelReasons(item.initiator);
+  const open = item.status === 'OPEN';
+  const side = isCompanyRole(activeRole) ? 'client' : 'operator';
+  const items = [
+    { label: t.initiator, value: t.initiators[item.initiator] },
+    { label: t.reason, value: reasons.loading ? texts.common.loading : reasons.title(item.reasonCode) },
+    { label: open ? t.requestedAt : t.resolvedAt, value: dateAt(open ? item.requestedAt : item.resolvedAt) },
+    ...(open ? [] : [{ label: t.method, value: t.methods[item.method] }]),
+    ...(item.costAmount
+      ? [{ label: t.costAmount, value: formatMoney(item.costAmount), testId: 'cancellation-amount' }]
+      : []),
+  ];
+  return (
+    <Panel gap={16} data-testid="request-card-cancellation" data-state={item.status}>
+      <PanelTitle>{open ? t.panelTitle : t.resultTitle}</PanelTitle>
+      {open ? (
+        <Notice tone="waiting" testId="cancellation-step">
+          {isObjective(item) && !item.termsReady ? t.objectiveStep[side] : t.step[side][cancellationStep(item)]}
+        </Notice>
+      ) : null}
+      <KeyValueGrid items={items} />
+      {item.reasonComment ? (
+        <Typography variant="body1" sx={{ color: c('text-secondary'), overflowWrap: 'anywhere' }}>
+          {item.reasonComment}
+        </Typography>
+      ) : null}
+      {item.costBreakdown?.length ? (
+        <Stack
+          sx={{ gap: '8px', px: '16px', py: '14px', bgcolor: c('bg-surface-2'), borderRadius: `${radius.md}px` }}
+          data-testid="cancellation-breakdown"
+        >
+          <Typography variant="subtitle1">{t.breakdown}</Typography>
+          {item.costBreakdown.map((line, index) => (
+            <Box key={index} sx={{ display: 'flex', justifyContent: 'space-between', gap: '20px' }}>
+              <Typography variant="body1" sx={{ minWidth: 0, overflowWrap: 'anywhere' }}>
+                {line.description}
+              </Typography>
+              <Typography variant="subtitle2" sx={{ flexShrink: 0 }}>
+                {formatMoney(line.amount)}
+              </Typography>
+            </Box>
+          ))}
+        </Stack>
+      ) : null}
+      {open ? <CancellationActions request={request} item={item} /> : null}
+    </Panel>
+  );
+}
+
+type RefusalKind = 'reject' | 'return';
+type DecisionKind = 'accept' | 'withdraw' | 'approve' | 'confirm';
+
+function CancellationActions({ request, item }: { request: RequestView; item: CancellationRequestView }) {
+  const { activeRole, user } = useSession();
+  const [dialog, setDialog] = useState<RefusalKind | DecisionKind | null>(null);
+  const [editing, setEditing] = useState(false);
+
+  const client = canCreateRequest(activeRole);
+  const manager = activeRole === 'SALES_MANAGER' && Boolean(user) && request.managerId === user?.id;
+  const head = activeRole === 'B2B_HEAD' && item.initiator === 'OPERATOR';
+  const finance = activeRole === 'FINANCE_CONTROLLER' && needsCosts(item);
+  const ready = Boolean(item.termsReady);
+
+  if (manager && needsCosts(item) && (editing || !item.costAmount)) {
+    return (
+      <CancellationCostsForm
+        request={request}
+        item={item}
+        onDone={() => setEditing(false)}
+        onCancel={item.costAmount ? () => setEditing(false) : undefined}
+      />
+    );
+  }
+
+  const buttons: { kind: RefusalKind | DecisionKind | 'edit'; label: string; primary?: boolean }[] = [];
+  if (manager && needsCosts(item)) buttons.push({ kind: 'edit', label: t.editCosts });
+  if (manager && item.initiator === 'OPERATOR') buttons.push({ kind: 'withdraw', label: t.withdraw });
+  if (finance && item.costAmount && !ready) {
+    buttons.push({ kind: 'return', label: t.returnCosts });
+    buttons.push({ kind: 'confirm', label: t.confirmCosts, primary: true });
+  }
+  if (head) {
+    buttons.push({ kind: 'reject', label: t.headReject });
+    // Объективную причину руководитель утверждает и после отказа клиента (T21b)
+    if (!ready || isObjective(item)) buttons.push({ kind: 'approve', label: t.approve, primary: true });
+  }
+  if (client) {
+    if (item.initiator === 'CLIENT') buttons.push({ kind: 'withdraw', label: t.withdraw });
+    else if (ready || isObjective(item)) buttons.push({ kind: 'reject', label: t.clientReject });
+    if (ready) buttons.push({ kind: 'accept', label: t.accept, primary: true });
+  }
+  if (buttons.length === 0) return null;
+
+  const close = () => setDialog(null);
+  return (
+    <>
+      <Box sx={{ display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
+        {buttons.map(({ kind, label, primary }) => (
+          <Button
+            key={kind}
+            variant={primary ? 'contained' : 'outlined'}
+            onClick={() => (kind === 'edit' ? setEditing(true) : setDialog(kind))}
+            data-testid={kind === 'edit' ? 'action-cancellation-edit-costs' : `action-cancellation-${kind}`}
+          >
+            {label}
+          </Button>
+        ))}
+      </Box>
+      {dialog === 'reject' || dialog === 'return' ? (
+        <RefusalDialog request={request} item={item} kind={dialog} onClose={close} />
+      ) : dialog ? (
+        <DecisionDialog request={request} item={item} kind={dialog} onClose={close} />
+      ) : null}
+    </>
+  );
+}
+
+interface DialogProps<K> {
+  request: RequestView;
+  item: CancellationRequestView;
+  kind: K;
+  onClose: () => void;
+}
+
+/** Отказ клиента или руководителя и возврат суммы финансовым контролёром — с обязательным комментарием. */
+function RefusalDialog({ request, item, kind, onClose }: DialogProps<RefusalKind>) {
+  const { activeRole } = useSession();
+  const client = isCompanyRole(activeRole);
+  const objective = client && isObjective(item);
+  const send = useRequestAction(
+    request.id,
+    (comment: string) =>
+      kind === 'reject'
+        ? cancellationsApi.reject(item.id, { comment, version: item.version })
+        : cancellationsApi.confirmCosts(item.id, { confirmed: false, comment, version: item.version }),
+    kind === 'return' ? t.costsReturned : objective ? t.rejectedObjective : t.rejected,
+    { onSuccess: onClose },
+  );
+  const view =
+    kind === 'return' ? t.returnDialog : objective ? t.objectiveDialog : client ? t.rejectDialog : t.headRejectDialog;
+  return (
+    <CommentDialog
+      title={view.title}
+      text={view.text}
+      label={t.refusalComment}
+      confirm={view.confirm}
+      pending={send.isPending}
+      serverError={fieldErrors(send.error).comment}
+      testId="cancellation-comment"
+      confirmTestId={`action-cancellation-${kind}-confirm`}
+      onSubmit={(comment) => send.mutate(comment)}
+      onClose={onClose}
+    />
+  );
+}
+
+const DECISIONS: Record<DecisionKind, (item: CancellationRequestView) => Promise<CancellationRequestView>> = {
+  accept: (item) => cancellationsApi.accept(item.id, item.version),
+  withdraw: (item) => cancellationsApi.withdraw(item.id, item.version),
+  approve: (item) => cancellationsApi.approve(item.id, item.version),
+  confirm: (item) => cancellationsApi.confirmCosts(item.id, { confirmed: true, version: item.version }),
+};
+
+function decisionText(kind: DecisionKind, item: CancellationRequestView): string {
+  switch (kind) {
+    case 'accept':
+      return item.costAmount ? t.acceptWithCosts(formatMoney(item.costAmount)) : t.acceptText;
+    case 'approve':
+      return isObjective(item) ? t.approveObjectiveText : t.approveText;
+    case 'confirm':
+      return t.confirmCostsText(formatMoney(item.costAmount));
+    case 'withdraw':
+      return t.withdrawText;
+  }
+}
+
+function DecisionDialog({ request, item, kind, onClose }: DialogProps<DecisionKind>) {
+  const send = useRequestAction(request.id, () => DECISIONS[kind](item), t.done[kind], { onSuccess: onClose });
+  return (
+    <Dialog open onClose={onClose} maxWidth="xs" fullWidth>
+      <DialogTitle>{t.confirmTitle[kind]}</DialogTitle>
+      <DialogContent>
+        <Typography variant="body1" sx={{ color: c('text-secondary') }}>
+          {decisionText(kind, item)}
+        </Typography>
+      </DialogContent>
+      <DialogActions>
+        <Button variant="text" onClick={onClose}>
+          {texts.common.close}
+        </Button>
+        <Button
+          variant="contained"
+          color={kind === 'accept' ? 'error' : 'primary'}
+          loading={send.isPending}
+          onClick={() => send.mutate(undefined)}
+          data-testid={`action-cancellation-${kind}-confirm`}
+        >
+          {t.confirmLabel[kind]}
+        </Button>
+      </DialogActions>
+    </Dialog>
+  );
+}

@@ -35,12 +35,18 @@ export function mergeForm<F extends { [K in keyof F]: string }>(
   return { form, conflicts };
 }
 
-// Запись о правке данных на доработке может идти как REWORK → REWORK: это не возврат и не выход
+// Запись о правке данных на доработке может идти как REWORK → REWORK: это не возврат и не выход.
+// Запрос на отмену заявку лишь приостанавливает: после отзыва замечания возврата остаются в силе
 const isReturn = (entry: AuditEntry) =>
   entry.fromStatus !== 'REWORK' &&
+  entry.fromStatus !== 'CANCEL_REQUESTED' &&
+  !entry.action.startsWith('CANCELLATION_') &&
   (entry.toStatus === 'REWORK' || /RETURN/.test(entry.action) || entry.details?.decision === 'RETURN');
 const leavesRework = (entry: AuditEntry) =>
-  entry.fromStatus === 'REWORK' && Boolean(entry.toStatus) && entry.toStatus !== 'REWORK';
+  entry.fromStatus === 'REWORK' &&
+  Boolean(entry.toStatus) &&
+  entry.toStatus !== 'REWORK' &&
+  entry.toStatus !== 'CANCEL_REQUESTED';
 
 /**
  * Комментарии текущего возврата. В одной волне вернуть могли несколько согласующих, менеджеру нужны все

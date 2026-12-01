@@ -7,6 +7,7 @@ import { Columns, Page } from '../../components/ui/Panel';
 import { useSession } from '../../session/SessionProvider';
 import { approvalStageFor } from '../../lib/approvals';
 import { ApprovalDecisionForm, ApprovalTermsPanel } from './ApprovalDecisionForm';
+import { CancellationPanel } from './CancellationPanel';
 import { ClientRequestPanel, ExternalDataPanel, StageSlaPanel, AddressPanel } from './InfoPanels';
 import { CommercialTermsForm } from './CommercialTermsForm';
 import { RequestHeader } from './RequestHeader';
@@ -47,6 +48,7 @@ export function RequestCardPage() {
     <Page gap={22} top={28} testId="request-card">
       <RequestHeader request={request} />
       <WorkflowNotice request={request} />
+      <CancellationPanel request={request} />
       {reworkMode ? (
         <ReworkLayout request={request} />
       ) : termsMode ? (
