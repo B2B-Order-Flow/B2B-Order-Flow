@@ -9,6 +9,15 @@ public final class NotificationEvent {
     public static final String STATUS_CHANGED = "STATUS_CHANGED";
     public static final String TECH_RESULT_NONE = "TECH_RESULT_NONE";
     public static final String CONTRACT_READY = "CONTRACT_READY";
+    public static final String APPROVAL_RETURNED = "APPROVAL_RETURNED";
+    public static final String TECH_RETURNED = "TECH_RETURNED";
+    public static final String APPROVAL_REJECTED = "APPROVAL_REJECTED";
+    public static final String CONTRACT_CHANGE_REQUESTED = "CONTRACT_CHANGE_REQUESTED";
+    public static final String TECH_RECHECK_REQUIRED = "TECH_RECHECK_REQUIRED";
+    public static final String DEFECT_CLAIMED = "DEFECT_CLAIMED";
+    public static final String CANCEL_REQUESTED = "CANCEL_REQUESTED";
+    public static final String CANCEL_TERMS_READY = "CANCEL_TERMS_READY";
+    public static final String CANCEL_RESOLVED = "CANCEL_RESOLVED";
     public static final String SERVICE_ACTIVATED = "SERVICE_ACTIVATED";
     public static final String ACT_SENT = "ACT_SENT";
     public static final String REQUEST_CLOSED = "REQUEST_CLOSED";

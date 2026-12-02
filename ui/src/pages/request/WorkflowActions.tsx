@@ -14,18 +14,20 @@ import type { RequestView, StageType, StageView } from '../../api/types';
 import { useNotify } from '../../components/Notifier';
 import { TextField } from '../../components/ui/FormField';
 import { Notice } from '../../components/ui/Notice';
+import { approvalStageFor, isSelfApproval } from '../../lib/approvals';
 import { contractDateBounds } from '../../lib/format';
 import { contractTypeOf } from '../../lib/requestView';
 import { useSession } from '../../session/SessionProvider';
 import { texts } from '../../texts/ru';
 import { c } from '../../theme/tokens';
 import { dateAt } from './labels';
+import { TechReturn } from './TechReturnAction';
 import { useRequestAction } from './useRequestAction';
 
 const t = texts.workflow;
 
-// Этапы, которые инженер ведёт из карточки на неделе 2. Стройка и устранение замечаний — неделя 3
-const ENGINEER_STAGES = new Set<StageType>(['INSTALLATION', 'ACTIVATION']);
+// Этапы исполнения, которые инженер ведёт из карточки (status-model.md §6.1.2). Устранение замечаний — с претензией клиента
+const ENGINEER_STAGES = new Set<StageType>(['CONSTRUCTION', 'INSTALLATION', 'ACTIVATION']);
 
 /** Менеджер этой заявки: договор и акт отмечает только он (core: requireOwnerManager). */
 function useIsRequestManager(request: RequestView): boolean {
@@ -49,22 +51,34 @@ function useAcceptanceDue(request: RequestView, enabled: boolean): number | null
 // Кнопки действий SC-01 в шапке карточки (ui-requirements.md §7.3 и §8). Видимость — по роли и статусу,
 // окончательную проверку делает ядро.
 export function WorkflowActions({ request }: { request: RequestView }) {
-  const { activeRole } = useSession();
+  const { activeRole, user } = useSession();
   const manager = useIsRequestManager(request);
 
   if (manager && request.status === 'CONTRACT_SIGNING' && contractTypeOf(request) !== 'OFFER') {
     return <ContractActions request={request} />;
   }
+  if (activeRole === 'TECH_SPECIALIST' && request.status === 'TECH_CHECK') return <TechReturn request={request} />;
   if (manager && request.status === 'ACTIVATED') return <ActActions request={request} />;
   if (activeRole === 'ENGINEER' && request.status === 'IN_EXECUTION') {
     return <EngineerActions request={request} />;
   }
+  // Этап согласования своей роли лежит в очереди — его можно взять прямо из карточки
+  const approvalQueued = approvalStageFor(request, activeRole, user?.id, 'QUEUED');
+  if (approvalQueued) return <ClaimStage request={request} stage={approvalQueued} />;
   return null;
 }
 
 /** Строка о том, чего сейчас ждёт менеджер: подпись, акцепт оферты или срок приёмки. */
 export function WorkflowNotice({ request }: { request: RequestView }) {
+  const { activeRole, user } = useSession();
   const manager = useIsRequestManager(request);
+  if (isSelfApproval(request, activeRole, user?.id)) {
+    return (
+      <Notice tone="waiting" testId="approval-self">
+        {texts.approval.selfApproval}
+      </Notice>
+    );
+  }
   if (!manager) return null;
 
   let text: string | null = null;
@@ -193,7 +207,12 @@ function EngineerActions({ request }: { request: RequestView }) {
   const mine = request.stages?.find(
     (s) => s.status === 'IN_PROGRESS' && s.assigneeId === user?.id && ENGINEER_STAGES.has(s.type),
   );
-  if (mine?.type === 'INSTALLATION') return <CompleteInstallation request={request} stage={mine} />;
+  if (mine?.type === 'CONSTRUCTION') {
+    return <CompleteStage request={request} stage={mine} label={t.constructionDone} toast={t.constructionDoneToast} />;
+  }
+  if (mine?.type === 'INSTALLATION') {
+    return <CompleteStage request={request} stage={mine} label={t.installationDone} toast={t.installationDoneToast} />;
+  }
   if (mine?.type === 'ACTIVATION') return <ActivateService request={request} stage={mine} />;
 
   // После монтажа следующий этап лежит в очереди: взять его можно прямо из карточки
@@ -225,12 +244,19 @@ function ClaimStage({ request, stage }: { request: RequestView; stage: StageView
   );
 }
 
-function CompleteInstallation({ request, stage }: { request: RequestView; stage: StageView }) {
-  const complete = useRequestAction(
-    request.id,
-    () => stagesApi.complete(stage.id, stage.version),
-    t.installationDoneToast,
-  );
+/** Этап исполнения выполнен: после стройки ядро создаёт монтаж, после монтажа — активацию. */
+function CompleteStage({
+  request,
+  stage,
+  label,
+  toast,
+}: {
+  request: RequestView;
+  stage: StageView;
+  label: string;
+  toast: string;
+}) {
+  const complete = useRequestAction(request.id, () => stagesApi.complete(stage.id, stage.version), toast);
   return (
     <Button
       variant="contained"
@@ -238,7 +264,7 @@ function CompleteInstallation({ request, stage }: { request: RequestView; stage:
       onClick={() => complete.mutate(undefined)}
       data-testid="action-complete"
     >
-      {t.installationDone}
+      {label}
     </Button>
   );
 }

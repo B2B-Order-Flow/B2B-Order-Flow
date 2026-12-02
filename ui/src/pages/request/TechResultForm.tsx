@@ -7,14 +7,14 @@ import DialogTitle from '@mui/material/DialogTitle';
 import Typography from '@mui/material/Typography';
 import { useState, type FormEvent } from 'react';
 import { stagesApi } from '../../api/endpoints';
-import { fieldErrors, isApiError } from '../../api/errors';
+import { fieldErrors } from '../../api/errors';
 import type { RequestView, StageView, TechResult, TechResultPayload } from '../../api/types';
 import { FieldRow, SelectField, TextField } from '../../components/ui/FormField';
-import { Notice } from '../../components/ui/Notice';
 import { OptionCards } from '../../components/ui/OptionCards';
 import { Panel, PanelTitle } from '../../components/ui/Panel';
 import { texts } from '../../texts/ru';
 import { c } from '../../theme/tokens';
+import { useRejectionReasons } from './useRejectionReasons';
 import { useRequestAction } from './useRequestAction';
 
 const t = texts.techResult;
@@ -38,22 +38,13 @@ export function TechResultForm({ request, stage }: { request: RequestView; stage
   const [comment, setComment] = useState('');
   const [errors, setErrors] = useState<Errors>({});
   const [confirmNone, setConfirmNone] = useState(false);
-  // «Есть со стройкой» ядро примет с недели 3 (T06): до тех пор — 409 ILLEGAL_TRANSITION
-  const [constructionUnavailable, setConstructionUnavailable] = useState(false);
+  const reasons = useRejectionReasons(stage.type);
 
   const save = useRequestAction(
     request.id,
     (payload: TechResultPayload) => stagesApi.techResult(stage.id, payload),
     t.saved,
-    {
-      onSuccess: () => setConfirmNone(false),
-      onError: (error, payload) => {
-        const blocked =
-          payload.result === 'WITH_CONSTRUCTION' && isApiError(error) && error.code === 'ILLEGAL_TRANSITION';
-        setConstructionUnavailable(blocked);
-        return blocked;
-      },
-    },
+    { onSuccess: () => setConfirmNone(false) },
   );
   const serverErrors = fieldErrors(save.error) as Errors;
 
@@ -73,7 +64,7 @@ export function TechResultForm({ request, stage }: { request: RequestView; stage
     if (result === 'NONE') {
       if (!reasonCode) next.reasonCode = texts.common.required;
       else payload.reasonCode = reasonCode;
-      if (reasonCode === 'OTHER' && !comment.trim()) next.comment = texts.common.required;
+      if (reasonCode && reasons.requiresComment(reasonCode) && !comment.trim()) next.comment = texts.common.required;
       if (comment.trim()) payload.comment = comment.trim();
     }
     setErrors(next);
@@ -99,7 +90,6 @@ export function TechResultForm({ request, stage }: { request: RequestView; stage
         onChange={(value) => {
           setResult(value);
           setErrors({});
-          setConstructionUnavailable(false);
         }}
         testId="tech-result-option"
         options={[
@@ -135,11 +125,6 @@ export function TechResultForm({ request, stage }: { request: RequestView; stage
           />
         </FieldRow>
       ) : null}
-      {result === 'WITH_CONSTRUCTION' && constructionUnavailable ? (
-        <Notice tone="warning" title={t.constructionUnavailableTitle} testId="tech-construction-unavailable">
-          {t.constructionUnavailable}
-        </Notice>
-      ) : null}
       {result === 'NONE' ? (
         <>
           <SelectField
@@ -148,13 +133,13 @@ export function TechResultForm({ request, stage }: { request: RequestView; stage
             value={reasonCode}
             onChange={setReasonCode}
             placeholder={t.chooseReason}
-            options={Object.entries(t.reasons).map(([value, label]) => ({ value, label }))}
+            options={reasons.options}
             error={errors.reasonCode ?? serverErrors.reasonCode}
             testId="tech-reason"
           />
           <TextField
             label={t.comment}
-            required={reasonCode === 'OTHER'}
+            required={Boolean(reasonCode) && reasons.requiresComment(reasonCode)}
             value={comment}
             onChange={setComment}
             rows={3}

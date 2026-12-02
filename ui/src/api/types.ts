@@ -317,6 +317,10 @@ export interface StageView {
   id: string;
   requestId: string;
   requestNumber?: string;
+  /** Для очередей и «Моих задач» (неделя 3). */
+  companyName?: string;
+  address?: string;
+  sla?: StageSlaSummary;
   type: StageType;
   status: StageStatus;
   queueRole?: Role;
@@ -345,6 +349,48 @@ export interface CommercialTermsPayload {
   discountPercent?: string;
   speedMbps?: number;
   version: number;
+}
+
+/**
+ * Правка данных в доработке (T09, T09b, T12): переданные поля заменяются, непереданные остаются прежними.
+ * null — явная очистка поля (JSON Merge Patch, RFC 7396; предложение для контракта ядра).
+ */
+export interface UpdateRequestDataPayload extends Omit<RequestPayload, 'desiredDate' | 'contactName' | 'contactPhone'> {
+  version: number;
+  desiredDate?: string | null;
+  contactName?: string | null;
+  contactPhone?: string | null;
+  tariffType?: TariffType;
+  /** Проценты строкой с двумя знаками; обязательна при INDIVIDUAL, null снимает скидку. */
+  discountPercent?: string | null;
+  /** Скорость в предложении услуги. */
+  speedMbps?: number;
+  contractType?: ContractType;
+}
+
+/** Возврат с проверки ТВ (T09b): что исправить. */
+export interface StageReturnPayload {
+  comment: string;
+  version: number;
+}
+
+export type RevisionReason = 'SUBMIT' | 'REWORK' | 'RECALC' | 'RECHECK';
+
+/** Одно изменившееся поле между соседними ревизиями. */
+export interface RevisionChange {
+  field: string;
+  previousValue?: string;
+  newValue?: string;
+}
+
+export interface RequestRevisionView {
+  id: string;
+  revisionNo: number;
+  reason: RevisionReason;
+  createdBy?: string;
+  createdAt: string;
+  params?: Record<string, unknown>;
+  changes: RevisionChange[];
 }
 
 export interface ContractConcludedPayload {
@@ -433,4 +479,65 @@ export interface NotificationView {
 
 export interface NotificationQuery extends PageQuery {
   unread?: boolean;
+}
+
+// Неделя 3: согласования, справочники, план маршрута (core-api.yaml, контракт недели 3).
+
+export type ApprovalDecision = 'APPROVE' | 'RETURN' | 'REJECT';
+
+export interface StageDecisionPayload {
+  decision: ApprovalDecision;
+  /** Обязателен для RETURN и REJECT. */
+  comment?: string;
+  /** Код из rejection_reason для шага согласования; обязателен для REJECT. */
+  reasonCode?: string;
+  version: number;
+}
+
+export type StageSlaStatus = 'RUNNING' | 'PAUSED' | 'BREACHED' | 'STOPPED';
+
+/** Краткая сводка срока этапа для очередей; полный SLA — GET /requests/{id}/sla. */
+export interface StageSlaSummary {
+  status: StageSlaStatus;
+  dueAt?: string;
+  /** Остаток рабочего времени в минутах; отрицательный — просрочка. */
+  remainingMinutes?: number;
+  overdue?: boolean;
+}
+
+export type DictionaryName =
+  'pause-reasons' | 'cancel-reasons' | 'rejection-reasons' | 'contract-types' | 'attachment-kinds';
+
+export interface DictionaryItem {
+  code: string;
+  title: string;
+  stageType?: StageType;
+  party?: string;
+  requiresComment?: boolean;
+  automatic?: boolean;
+}
+
+export interface DictionaryView {
+  name: DictionaryName;
+  items: DictionaryItem[];
+}
+
+/** Этап плана маршрута; stageId и status пусты, пока этап не создан. */
+export interface RouteStageView {
+  stageId?: string;
+  type: StageType;
+  queueRole?: Role;
+  status?: StageStatus;
+  /** Волна согласований: 0 — вне волн, 1 — профильные, 2 — управленческое. */
+  wave: number;
+  /** Не отдаётся клиенту: в клиентском ответе поле отсутствует. */
+  requiredByRules?: string[];
+}
+
+export interface RouteView {
+  requestId: string;
+  routeVersion: number;
+  requestClass?: 'STANDARD' | 'EXTENDED' | 'LARGE';
+  construction?: boolean;
+  stages: RouteStageView[];
 }

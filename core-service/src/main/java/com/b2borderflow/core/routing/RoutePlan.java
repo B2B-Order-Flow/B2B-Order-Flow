@@ -1,8 +1,11 @@
 package com.b2borderflow.core.routing;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -61,5 +64,33 @@ public record RoutePlan(List<RoutingRule> rules, boolean construction) {
         }
         boolean large = requires(ApprovalType.PROCUREMENT) || requires(ApprovalType.MANAGEMENT);
         return large ? RequestClass.LARGE : RequestClass.EXTENDED;
+    }
+
+    /**
+     * Снимок маршрута для фиксации на T06. Вторая волна восстанавливает его через
+     * {@link #fromSnapshot(Map)}, чтобы смена порогов в {@code routing_config}
+     * не меняла уже запланированные согласования до следующей пересборки.
+     */
+    public Map<String, Object> toSnapshot() {
+        return Map.of(
+                "rules", requiredByRules(),
+                "construction", construction);
+    }
+
+    /** Восстанавливает зафиксированный маршрут из снимка T06. */
+    public static RoutePlan fromSnapshot(Map<String, Object> snapshot) {
+        Objects.requireNonNull(snapshot, "snapshot");
+        Object rawRules = snapshot.get("rules");
+        if (!(rawRules instanceof List<?> codes)) {
+            throw new IllegalArgumentException("В снимке маршрута нет списка rules");
+        }
+        List<RoutingRule> rules = new ArrayList<>(codes.size());
+        for (Object code : codes) {
+            if (!(code instanceof String text)) {
+                throw new IllegalArgumentException("В снимке маршрута код правила не строка: " + code);
+            }
+            rules.add(RoutingRule.fromCode(text));
+        }
+        return new RoutePlan(rules, Boolean.TRUE.equals(snapshot.get("construction")));
     }
 }

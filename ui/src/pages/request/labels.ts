@@ -30,8 +30,15 @@ export function managerLabel(request: RequestView, user: UserView | undefined): 
   return t.managerAssignedLabel;
 }
 
-export function speedLabel(request: RequestView): string {
+/** Скорость из заявки клиента. */
+export function requestedSpeedLabel(request: RequestView): string {
   return formatSpeed(request.requestedSpeedMbps);
+}
+
+/** Действующая скорость: из выбранного предложения (её правит менеджер), иначе из заявки клиента. */
+export function speedLabel(request: RequestView): string {
+  const offer = request.offers?.find((o) => o.id === request.selectedOfferId) ?? request.offers?.[0];
+  return formatSpeed(offer?.speedMbps ?? request.requestedSpeedMbps);
 }
 
 /** Кто выполнил действие истории: «вы», роль или «Система». */

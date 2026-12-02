@@ -42,6 +42,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class RequestLifecycleService {
 
     private final RequestRepository requestRepository;
+    private final RequestStageRepository stageRepository;
     private final ServiceOfferRepository serviceOfferRepository;
     private final RequestAccessPolicy accessPolicy;
     private final RequestViewFactory viewFactory;
@@ -56,6 +57,7 @@ public class RequestLifecycleService {
     private final Clock clock;
 
     public RequestLifecycleService(RequestRepository requestRepository,
+                                   RequestStageRepository stageRepository,
                                    ServiceOfferRepository serviceOfferRepository,
                                    RequestAccessPolicy accessPolicy,
                                    RequestViewFactory viewFactory,
@@ -69,6 +71,7 @@ public class RequestLifecycleService {
                                    RoutingParametersFactory routingParametersFactory,
                                    Clock clock) {
         this.requestRepository = requestRepository;
+        this.stageRepository = stageRepository;
         this.serviceOfferRepository = serviceOfferRepository;
         this.accessPolicy = accessPolicy;
         this.viewFactory = viewFactory;
@@ -128,6 +131,9 @@ public class RequestLifecycleService {
         request.setStatus(RequestStatus.TECH_CHECK);
         request.setStatusChangedAt(now);
         request.setRouteVersion(request.getRouteVersion() + 1);
+        // Предварительный маршрут фиксируется, чтобы пересборка на T10 могла сравнить
+        // правила до и после доработки (routing-rules.md, 6.1 и 7).
+        request.setRouteSnapshot(RouteSnapshots.withParameters(route, request, offer));
         request.setRequestClass(route.requestClass().name());
         requestRepository.saveAndFlush(request);
 
@@ -247,7 +253,12 @@ public class RequestLifecycleService {
         if (request.getStatus() != RequestStatus.ACTIVATED) {
             throw ApiException.illegalTransition("Акт отправляется из статуса ACTIVATED");
         }
-        if (request.getActSentAt() != null) {
+        if (stageService.findActiveStage(requestId, RequestStageType.REMEDIATION).isPresent()) {
+            throw ApiException.illegalTransition("Сначала устраните замечания по претензии");
+        }
+        boolean remediationDone = stageRepository.existsByRequestIdAndTypeAndStatus(
+                requestId, RequestStageType.REMEDIATION, RequestStageStatus.DONE);
+        if (request.getActSentAt() != null && !remediationDone) {
             throw ApiException.illegalTransition(
                     "Акт уже отправлен; новый срок приёмки запускается только после устранения замечаний");
         }
@@ -259,9 +270,18 @@ public class RequestLifecycleService {
         requestRepository.saveAndFlush(request);
 
         stageService.findActiveStage(requestId, RequestStageType.CLOSING)
-                .ifPresent(stage -> slaTimerService.pause(stage,
-                        PauseReasonCode.AWAIT_CLIENT_SIGNATURE,
-                        "Ожидание подписи акта", null, acceptance.getDueAt()));
+                .ifPresent(stage -> {
+                    // После претензии акт отправляется повторно: пауза ожидания
+                    // подписи переставляется на новый срок приёмки (sla.md, 8).
+                    slaTimerService.findActiveStageTimer(stage.getId())
+                            .flatMap(timer -> slaTimerService.activePause(timer.getId()))
+                            .filter(pause -> pause.getReasonCode()
+                                    == PauseReasonCode.AWAIT_CLIENT_SIGNATURE)
+                            .ifPresent(pause -> slaTimerService.findActiveStageTimer(stage.getId())
+                                    .ifPresent(slaTimerService::endActivePause));
+                    slaTimerService.pause(stage, PauseReasonCode.AWAIT_CLIENT_SIGNATURE,
+                            "Ожидание подписи акта", null, acceptance.getDueAt());
+                });
 
         auditService.record(actor, request.getCompanyId(), request.getId(),
                 AuditAction.REQUEST_ACT_SENT, "REQUEST", request.getId(),
@@ -343,12 +363,24 @@ public class RequestLifecycleService {
         stageService.findActiveStage(request.getId(), RequestStageType.CONTRACT_SIGNING)
                 .ifPresent(stage -> stageService.finishStage(stage, RequestStageStatus.DONE, now));
 
-        RequestStageType firstExecution = request.getTechResult() != null
-                && TechResult.WITH_CONSTRUCTION.name().equals(request.getTechResult())
-                ? RequestStageType.CONSTRUCTION
-                : RequestStageType.INSTALLATION;
-        stageService.createStage(request, firstExecution, Role.ENGINEER, null,
-                RequestStageStatus.QUEUED, List.of());
+        // T13 после T15b: уже созданные этапы исполнения не дублируются, а
+        // приостановленный на повторной ТВ этап возобновляется (status-model.md, 6.1.2).
+        boolean hasExecutionStage = stageRepository.findByRequestIdOrderByCreatedAtAsc(request.getId())
+                .stream()
+                .anyMatch(stage -> stage.getType() == RequestStageType.CONSTRUCTION
+                        || stage.getType() == RequestStageType.INSTALLATION
+                        || stage.getType() == RequestStageType.ACTIVATION);
+        if (hasExecutionStage) {
+            slaTimerService.resumePauses(request.getId(),
+                    com.b2borderflow.core.sla.PauseReasonCode.RECHECK_TECH);
+        } else {
+            RequestStageType firstExecution = request.getTechResult() != null
+                    && TechResult.WITH_CONSTRUCTION.name().equals(request.getTechResult())
+                    ? RequestStageType.CONSTRUCTION
+                    : RequestStageType.INSTALLATION;
+            stageService.createStage(request, firstExecution, Role.ENGINEER, null,
+                    RequestStageStatus.QUEUED, List.of());
+        }
 
         Map<String, Object> details = new HashMap<>();
         details.put("transition", transition);

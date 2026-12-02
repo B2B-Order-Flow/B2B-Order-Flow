@@ -47,6 +47,9 @@ class SlaMonitorIntegrationTest extends WeekTwoApiSupport {
     @Autowired
     private SlaProperties slaProperties;
 
+    @Autowired
+    private com.b2borderflow.core.cancellation.CancellationService cancellationService;
+
     @Test
     void stageTimerGoesThroughWarningBreachAndEscalationIdempotently() {
         Flow flow = bootstrapWithManager("SMB");
@@ -144,7 +147,7 @@ class SlaMonitorIntegrationTest extends WeekTwoApiSupport {
 
     private SlaMonitor monitor() {
         return new SlaMonitor(timerRepository, pauseRepository, requestRepository, stageRepository,
-                notificationService, auditService, slaProperties,
+                notificationService, auditService, cancellationService, slaProperties,
                 Clock.fixed(Instant.parse("2026-11-22T10:00:00Z"), ZoneOffset.UTC));
     }
 

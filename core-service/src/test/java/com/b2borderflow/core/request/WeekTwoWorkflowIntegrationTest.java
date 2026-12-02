@@ -153,7 +153,7 @@ class WeekTwoWorkflowIntegrationTest extends AbstractIntegrationTest {
     }
 
     @Test
-    void withConstructionIsRejectedUntilWeekThree() {
+    void techResultRejectsReasonFromAnotherStage() {
         Bootstrap flow = bootstrapWithManager("SMB");
         UUID stageId = techCheckStage(flow);
         String techToken = login("tech.specialist");
@@ -161,11 +161,11 @@ class WeekTwoWorkflowIntegrationTest extends AbstractIntegrationTest {
 
         ApiResponse result = post("/internal/v1/stages/" + stageId + "/tech-result",
                 techToken, Role.TECH_SPECIALIST,
-                Map.of("result", "WITH_CONSTRUCTION", "capex", "300000.00",
-                        "constructionDays", 10, "version", stageVersion));
+                Map.of("result", "NONE", "reasonCode", "FIN_DEBT",
+                        "comment", "Debt is not a technical reason", "version", stageVersion));
 
-        assertThat(result.status()).isEqualTo(409);
-        assertThat(result.body().get("code")).isEqualTo("ILLEGAL_TRANSITION");
+        assertThat(result.status()).isEqualTo(422);
+        assertThat(result.body().get("code")).isEqualTo("VALIDATION_FAILED");
     }
 
     @Test

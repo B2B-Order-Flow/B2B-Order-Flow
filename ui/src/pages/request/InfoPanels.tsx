@@ -7,7 +7,7 @@ import { formatDate, formatMoney } from '../../lib/format';
 import { stageTimer } from '../../lib/sla';
 import { texts } from '../../texts/ru';
 import { c } from '../../theme/tokens';
-import { speedLabel } from './labels';
+import { requestedSpeedLabel, speedLabel } from './labels';
 import { SlaTimerRow } from './SlaPanel';
 
 const t = texts.requestCard;
@@ -19,7 +19,7 @@ export function ClientRequestPanel({ request }: { request: RequestView }) {
       <PanelTitle>{t.clientRequest}</PanelTitle>
       <KeyValueGrid
         items={[
-          { label: t.speed, value: speedLabel(request) },
+          { label: t.speed, value: requestedSpeedLabel(request) },
           { label: t.desiredDate, value: formatDate(request.desiredDate) },
           { label: t.contact, value: request.contactName ?? '—' },
           {

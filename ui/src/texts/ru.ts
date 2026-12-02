@@ -259,6 +259,8 @@ export const texts = {
     // Подписи кодов action из audit_log (ui-requirements.md §13, вопрос 4): действия, у которых
     // статус не меняется или важнее сам факт. Остальные показываются как переход статуса
     actions: {
+      REQUEST_DATA_CHECK_COMPLETED: '· проверка данных завершена',
+      REQUEST_COMMERCIAL_TERMS_SET: '· коммерческие условия зафиксированы',
       REQUEST_CONTRACT_SENT: '· договор отправлен клиенту',
       REQUEST_CONTRACT_CONCLUDED: '· договор заключён',
       REQUEST_OFFER_ACCEPTED: '· условия оферты приняты',
@@ -328,6 +330,10 @@ export const texts = {
     stageUnassigned: 'Исполнитель не назначен',
     stageReassign: 'Исполнитель недоступен, нужно переназначить',
     stageRules: (rules: string) => `Правила маршрутизации: ${rules}`,
+    stagePlanned: 'Будет создан позже',
+    routeWave: (wave: number) =>
+      wave === 1 ? 'Согласования: профильные, параллельно' : 'Согласования: управленческое, после профильных',
+    approvalResult: { DONE: 'Согласовано', RETURNED: 'Возвращено на доработку', REJECTED: 'Отклонено' },
     history: 'Что происходило',
     historyDraft: 'Заявка ещё не отправлена оператору',
     historyEmpty: 'Записей пока нет',
@@ -354,6 +360,52 @@ export const texts = {
   },
 
   // Действия SC-01 в карточке: договор, монтаж и активация, акт (ui-requirements.md §7.3)
+  // Доработка заявки (ui-requirements.md §9.3)
+  rework: {
+    title: 'Доработка заявки',
+    reasonTitle: 'Что исправить',
+    reasonUnknown: 'Комментарий к возврату не найден — посмотрите историю заявки',
+    reasonError: 'Не удалось загрузить комментарий возврата — посмотрите историю заявки',
+    conflictTitle: 'Заявку изменили, пока вы правили',
+    conflictText: 'Остальные поля обновлены. Выберите, какое значение оставить в этих полях:',
+    conflictLine: (field: string, theirs: string, mine: string) => `${field}: в заявке «${theirs}», у вас «${mine}»`,
+    keepMine: 'Оставить моё',
+    takeTheirs: 'Взять из заявки',
+    speed: 'Скорость по условиям, Мбит/с',
+    save: 'Сохранить',
+    saved: 'Изменения сохранены',
+    resubmit: 'Отправить повторно',
+    resubmitted: 'Заявка отправлена повторно',
+    returnAction: 'Вернуть на доработку',
+    returnTitle: 'Вернуть заявку менеджеру?',
+    returnText:
+      'Заявка уйдёт менеджеру на доработку, срок этапа встанет на паузу. После повторной отправки проверка продолжится с того же места.',
+    whatToFix: 'Что исправить',
+    returnConfirm: 'Вернуть',
+    returned: 'Заявка возвращена на доработку',
+    revisionsTitle: 'Что изменилось',
+    revisionTitle: (no: number, reason: string) => `Ревизия ${no} · ${reason}`,
+    reasons: {
+      SUBMIT: 'отправка',
+      REWORK: 'после доработки',
+      RECALC: 'пересборка маршрута',
+      RECHECK: 'повторная проверка ТВ',
+    } as Record<string, string>,
+    fields: {
+      address: 'Адрес',
+      requestedSpeedMbps: 'Скорость в заявке',
+      speedMbps: 'Скорость по условиям',
+      desiredDate: 'Желаемая дата',
+      contactName: 'Контактное лицо',
+      contactPhone: 'Телефон',
+      contractPreference: 'Пожелание по договору',
+      clientComment: 'Комментарий клиента',
+      tariffType: 'Тариф',
+      discountPercent: 'Скидка',
+      contractType: 'Договор',
+    } as Record<string, string>,
+  },
+
   workflow: {
     contractSent: 'Договор отправлен',
     contractSentDone: 'Отмечено: договор отправлен клиенту',
@@ -370,6 +422,8 @@ export const texts = {
     claimStage: (stage: string) => `Взять этап «${stage}»`,
     claimed: 'Этап взят в работу',
     alreadyTaken: 'Этап уже взял другой сотрудник',
+    constructionDone: 'Стройка завершена',
+    constructionDoneToast: 'Стройка завершена. Следующий этап — монтаж и настройка',
     installationDone: 'Монтаж выполнен',
     installationDoneToast: 'Монтаж выполнен. Следующий этап — активация',
     activate: 'Услуга активирована',
@@ -421,16 +475,52 @@ export const texts = {
     reason: 'Причина',
     chooseReason: 'Выберите причину',
     // Справочник rejection_reason для шага ТВ: на неделе 2 только OTHER (plan-week2.md §3, задача 1)
-    reasons: { OTHER: 'Другая причина' } as Record<string, string>,
     comment: 'Комментарий',
     submit: 'Сохранить результат',
     saved: 'Результат проверки сохранён',
     noneConfirmTitle: 'Подключение невозможно?',
     noneConfirmText: 'Заявка будет отклонена, клиент и менеджер получат уведомление.',
     noneConfirm: 'Отклонить заявку',
-    constructionUnavailableTitle: 'Результат «Есть со стройкой» пока не принимается',
-    constructionUnavailable:
-      'Стройку и связанные с ней согласования система начнёт поддерживать на следующем этапе разработки. Пока выберите «Есть» или «Нет», а случай со стройкой обсудите с менеджером заявки.',
+  },
+
+  // Решение согласующего (ui-requirements.md §9.1)
+  approval: {
+    title: 'Решение по согласованию',
+    intro: (stage: string) => `Этап «${stage}». Решение и комментарий увидят менеджер и другие согласующие.`,
+    decisions: { APPROVE: 'Согласовать', RETURN: 'Вернуть на доработку', REJECT: 'Отклонить' },
+    hints: {
+      APPROVE: 'Условия приемлемы, заявка идёт дальше по маршруту',
+      RETURN: 'Менеджер исправит заявку и отправит её повторно',
+      REJECT: 'Заявка будет отклонена целиком, остальные согласования отменятся',
+    },
+    choose: 'Выберите решение',
+    reason: 'Причина отклонения',
+    chooseReason: 'Выберите причину',
+    comment: 'Комментарий',
+    commentReturn: 'Что исправить',
+    submit: 'Принять решение',
+    done: { APPROVE: 'Согласовано', RETURN: 'Заявка возвращена на доработку', REJECT: 'Заявка отклонена' },
+    rejectConfirmTitle: 'Отклонить заявку?',
+    rejectConfirmText:
+      'Заявка будет отклонена, остальные согласования отменятся, менеджер и клиент получат уведомление. Действие нельзя отменить.',
+    rejectConfirm: 'Отклонить',
+    terms: 'Что согласуем',
+    speed: 'Скорость',
+    tariff: 'Тариф',
+    discount: 'Скидка',
+    contract: 'Договор',
+    segment: 'Сегмент',
+    debt: 'Задолженность',
+    govCustomer: 'Госзаказчик',
+    capex: 'CAPEX',
+    constructionDays: 'Срок стройки',
+    days: (n: number) => `${n} дн.`,
+    rules: 'Правила маршрутизации',
+    selfApproval: 'Вы менеджер этой заявки: по правилам решение по согласованию примет другой сотрудник роли.',
+  },
+
+  reasons: {
+    other: 'Другая причина',
   },
 
   queue: {
@@ -443,7 +533,17 @@ export const texts = {
       PROCUREMENT_SPECIALIST: 'закупочное согласование',
       B2B_HEAD: 'управленческое согласование',
     } as Partial<Record<Role, string>>,
-    intro: 'Сверху — этапы, которые ждут дольше. Возьмите этап — он появится в «Моих задачах».',
+    intro: 'Сверху — этапы с меньшим остатком срока. Возьмите этап — он появится в «Моих задачах».',
+    sla: {
+      left: (time: string) => `осталось ${time}`,
+      overdue: 'просрочено',
+      overdueBy: (time: string) => `просрочено на ${time}`,
+      paused: 'на паузе',
+      pausedOverdue: 'на паузе, срок нарушен',
+      stopped: 'завершён',
+      stoppedOverdue: 'завершён с просрочкой',
+      running: 'идёт',
+    },
     role: 'Очередь роли',
     columns: { request: 'Заявка', stage: 'Этап', queued: 'В очереди с', sla: 'Срок этапа' },
     byRules: (rules: string) => `по правилам ${rules}`,
