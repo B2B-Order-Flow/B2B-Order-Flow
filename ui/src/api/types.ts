@@ -551,6 +551,11 @@ export interface NotificationPayload {
   exportId?: string;
   /** Причина отказа: приходит у COMPANY_REJECTED через REST. */
   reason?: string;
+  /** Переход и результат ТВ: у STATUS_CHANGED после повторной проверки (notifications.md, T15b). */
+  transition?: string;
+  result?: string;
+  /** Статус заявки после события. */
+  status?: string;
 }
 
 export interface NotificationView {

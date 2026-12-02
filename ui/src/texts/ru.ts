@@ -23,6 +23,12 @@ interface NotificationTextContext {
   reason: string;
   client: boolean;
   coordinator: boolean;
+  /** Повторная проверка ТВ ответила «нет» (T15b): заявка не отклонена, а ждёт отмены. */
+  recheckNone: boolean;
+}
+
+function recheckNoneText(n: string): string {
+  return `Заявка${n}: повторная проверка завершена. Подключение невозможно, заявка ожидает решения об отмене`;
 }
 
 function deadlineText(n: string, kind: string | undefined, breached: boolean): string {
@@ -517,11 +523,12 @@ export const texts = {
     chooseMethod: 'Выберите способ отмены',
     managerMethod: { UNILATERAL: 'По просьбе клиента', AGREEMENT: 'По инициативе оператора' },
     managerMethodHint: {
-      UNILATERAL: 'Работы не начаты: заявка отменяется сразу, без компенсации',
+      UNILATERAL: 'Работы не начаты: заявка отменяется сразу, без компенсации, причина — со слов клиента',
       AGREEMENT: 'Отмену утверждает руководитель B2B, затем условия принимает клиент',
     },
     reason: 'Причина отмены',
     chooseReason: 'Выберите причину',
+    chooseMethodFirst: 'Сначала выберите способ отмены',
     comment: 'Комментарий',
     keep: 'Не отменять',
     cancelConfirm: 'Отменить заявку',
@@ -872,13 +879,14 @@ export const texts = {
       STAGE_ASSIGNED: ({ n, s }) => `Вам назначен этап${s} по заявке${n}`,
       STAGE_REASSIGN_REQUIRED: ({ n, s }) =>
         `Этап${s} по заявке${n}: исполнитель недоступен. Назначьте другого исполнителя`,
-      STATUS_CHANGED: ({ n }) => `Заявка${n}: статус изменён`,
+      STATUS_CHANGED: ({ n, recheckNone }) => (recheckNone ? recheckNoneText(n) : `Заявка${n}: статус изменён`),
       APPROVAL_RETURNED: ({ n, s }) => `Заявка${n} возвращена на доработку${s ? ` с этапа${s}` : ''}`,
       TECH_RETURNED: ({ n }) => `Заявка${n} возвращена на доработку техническим специалистом`,
       CONTRACT_CHANGE_REQUESTED: ({ n }) => `Заявка${n}: клиент просит изменить условия договора`,
       TECH_RECHECK_REQUIRED: ({ n }) => `Заявка${n}: подключение невозможно по факту, нужна повторная проверка ТВ`,
       APPROVAL_REJECTED: ({ n }) => `Заявка${n} отклонена`,
-      TECH_RESULT_NONE: ({ n }) => `Заявка${n} отклонена: нет технической возможности`,
+      TECH_RESULT_NONE: ({ n, recheckNone }) =>
+        recheckNone ? recheckNoneText(n) : `Заявка${n} отклонена: нет технической возможности`,
       CONTRACT_READY: ({ n, client }) =>
         client ? `По заявке${n} готовы условия договора` : `Заявка${n}: этап подписания договора`,
       SERVICE_ACTIVATED: ({ n }) => `Заявка${n}: услуга активирована`,

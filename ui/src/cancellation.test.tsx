@@ -220,16 +220,47 @@ describe('Запрос на отмену по соглашению (T20)', () =>
     });
     const user = userEvent.setup();
     await user.click(await screen.findByTestId('action-cancel'));
-    await screen.findByText('Дубль заявки');
-    await user.selectOptions(screen.getByTestId('cancel-reason'), 'CONNECTION_IMPOSSIBLE');
+    // Пока способ не выбран, неизвестно, чьи причины показывать
+    expect(screen.getByTestId('cancel-reason')).toBeDisabled();
     await user.click(screen.getByTestId('action-cancel-confirm'));
     expect(screen.getByText(t.chooseMethod)).toBeInTheDocument();
 
     await user.click(screen.getByTestId('cancel-method-AGREEMENT'));
+    await screen.findByText('Дубль заявки');
+    expect(optionsOf('cancel-reason')).toEqual(['', 'DUPLICATE', 'CONNECTION_IMPOSSIBLE']);
+    await user.selectOptions(screen.getByTestId('cancel-reason'), 'CONNECTION_IMPOSSIBLE');
     await user.click(screen.getByTestId('action-cancel-confirm'));
     expect(await screen.findByText(t.requested)).toBeInTheDocument();
     expect(posts(fetchMock, '/cancel')).toHaveLength(0);
     expect(bodies(fetchMock, '/cancellation-requests')).toEqual([{ reasonCode: 'CONNECTION_IMPOSSIBLE', version: 8 }]);
+  });
+
+  it('менеджер по просьбе клиента (EC-08) отменяет с причиной клиента, смена способа сбрасывает причину', async () => {
+    const fetchMock = open('SALES_MANAGER', manager, request({ commitmentLevel: 1 }), [], {
+      'POST /requests/r-1/cancel': () => jsonResponse(200, request({ status: 'CANCELLED', commitmentLevel: 1 })),
+    });
+    const user = userEvent.setup();
+    await user.click(await screen.findByTestId('action-cancel'));
+    await user.click(screen.getByTestId('cancel-method-AGREEMENT'));
+    await screen.findByText('Дубль заявки');
+    await user.selectOptions(screen.getByTestId('cancel-reason'), 'DUPLICATE');
+
+    await user.click(screen.getByTestId('cancel-method-UNILATERAL'));
+    expect(screen.getByTestId('cancel-reason')).toHaveValue('');
+    expect(optionsOf('cancel-reason')).toEqual(['', 'CLIENT_PLANS_CHANGED', 'CLIENT_OTHER']);
+    await user.selectOptions(screen.getByTestId('cancel-reason'), 'CLIENT_PLANS_CHANGED');
+    await user.click(screen.getByTestId('action-cancel-confirm'));
+
+    expect(await screen.findByText(t.cancelled)).toBeInTheDocument();
+    expect(bodies(fetchMock, '/cancel')).toEqual([{ reasonCode: 'CLIENT_PLANS_CHANGED', version: 8 }]);
+  });
+
+  it('менеджер на уровне 0 отменяет по просьбе клиента с причинами клиента', async () => {
+    open('SALES_MANAGER', manager, request({ status: 'TECH_CHECK', commitmentLevel: 0 }));
+    const user = userEvent.setup();
+    await user.click(await screen.findByTestId('action-cancel'));
+    await screen.findByText('Изменились планы компании');
+    expect(optionsOf('cancel-reason')).toEqual(['', 'CLIENT_PLANS_CHANGED', 'CLIENT_OTHER']);
   });
 
   it('ключ идемпотентности: повтор того же — прежний, после правки — новый', async () => {

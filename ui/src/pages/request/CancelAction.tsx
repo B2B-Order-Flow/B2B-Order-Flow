@@ -12,7 +12,7 @@ import { fieldErrors } from '../../api/errors';
 import type { CancellationReasonPayload, RequestView } from '../../api/types';
 import { SelectField, TextField } from '../../components/ui/FormField';
 import { OptionCards } from '../../components/ui/OptionCards';
-import { cancelMethods, type CancelMethod } from '../../lib/cancellation';
+import { cancelMethods, reasonParty, type CancelMethod } from '../../lib/cancellation';
 import { isCompanyRole } from '../../session/roles';
 import { useSession } from '../../session/SessionProvider';
 import { texts } from '../../texts/ru';
@@ -56,9 +56,12 @@ function CancelDialog({
   const [reasonCode, setReasonCode] = useState('');
   const [comment, setComment] = useState('');
   const [errors, setErrors] = useState<Errors>({});
-  const reasons = useCancelReasons(client ? 'CLIENT' : 'OPERATOR');
   // Пока окно открыто, уровень обязательств мог вырасти: выбранный раньше способ уже недоступен
   const method = methods.length === 1 ? methods[0]! : chosen && methods.includes(chosen) ? chosen : null;
+  const party = method ? reasonParty(activeRole, method) : null;
+  const reasons = useCancelReasons(party);
+  // Причина другой стороны после смены способа не уходит в ядро
+  const reason = reasons.options.some((option) => option.value === reasonCode) ? reasonCode : '';
   const level = request.commitmentLevel ?? 0;
 
   // Один ключ на одно содержимое: повтор после обрыва не создаст второй запрос, правка — новый ключ
@@ -79,18 +82,18 @@ function CancelDialog({
     { onSuccess: onClose },
   );
   const serverErrors = fieldErrors(send.error) as Errors;
-  const commentRequired = Boolean(reasonCode) && reasons.requiresComment(reasonCode);
+  const commentRequired = Boolean(reason) && reasons.requiresComment(reason);
 
   const submit = () => {
     const next: Errors = {};
     if (!method) next.method = t.chooseMethod;
-    if (!reasonCode) next.reasonCode = texts.common.required;
+    if (!reason) next.reasonCode = texts.common.required;
     if (commentRequired && !comment.trim()) next.comment = texts.common.required;
     setErrors(next);
     if (Object.keys(next).length > 0 || !method) return;
     send.mutate({
       agreement: method === 'AGREEMENT',
-      payload: { reasonCode, version: request.version, ...(comment.trim() ? { comment: comment.trim() } : {}) },
+      payload: { reasonCode: reason, version: request.version, ...(comment.trim() ? { comment: comment.trim() } : {}) },
     });
   };
 
@@ -128,10 +131,10 @@ function CancelDialog({
           <SelectField
             label={t.reason}
             required
-            value={reasonCode}
+            value={reason}
             onChange={setReasonCode}
-            disabled={reasons.loading}
-            placeholder={reasons.loading ? texts.common.loading : t.chooseReason}
+            disabled={!party || reasons.loading}
+            placeholder={!party ? t.chooseMethodFirst : reasons.loading ? texts.common.loading : t.chooseReason}
             options={reasons.options}
             error={errors.reasonCode ?? serverErrors.reasonCode}
             testId="cancel-reason"

@@ -1,7 +1,8 @@
-import { screen, waitFor, within } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import type { RequestView, SlaView, StageView, UserView } from './api/types';
+import { Brand } from './components/ui/Brand';
 import { sessionStore } from './session/storage';
 import { texts } from './texts/ru';
 import { jsonResponse, mockApi, renderApp } from './test/utils';
@@ -400,5 +401,15 @@ describe('UI-11. Очередь роли', () => {
 
     await user.click(within(rows[1]!).getByTestId('action-claim'));
     await waitFor(() => expect(router.state.location.pathname).toBe('/requests/r-131'));
+  });
+});
+
+describe('Логотип', () => {
+  it('знак маршрута из презентации и название, знак скрыт от экранного диктора', () => {
+    render(<Brand />);
+    const mark = screen.getByTestId('brand-mark');
+    expect(mark.tagName.toLowerCase()).toBe('svg');
+    expect(mark).toHaveAttribute('aria-hidden', 'true');
+    expect(screen.getByText(texts.app.name)).toBeInTheDocument();
   });
 });

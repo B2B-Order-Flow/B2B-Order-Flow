@@ -8,16 +8,17 @@ import { texts } from '../../texts/ru';
  * Комментарий обязателен там, где его требует справочник: это же правило проверяет ядро.
  * При сбое справочника остаётся только «Другая причина» своей стороны.
  */
-export function useCancelReasons(party: CancellationInitiator) {
+export function useCancelReasons(party: CancellationInitiator | null) {
   const query = useQuery({
     queryKey: queryKeys.cancelReasons,
     queryFn: dictionariesApi.cancelReasons,
     retry: false,
     staleTime: 10 * 60_000,
   });
-  const own = (query.data?.items ?? []).filter((item) => item.party === party);
+  // Пока сторона не известна (не выбран способ отмены), список пуст
+  const own = party ? (query.data?.items ?? []).filter((item) => item.party === party) : [];
   const other: DictionaryItem = { code: `${party}_OTHER`, title: texts.reasons.other, requiresComment: true };
-  const items = own.length > 0 ? own : [other];
+  const items = !party ? [] : own.length > 0 ? own : [other];
   return {
     loading: query.isPending,
     options: items.map((item) => ({ value: item.code, label: item.title })),
