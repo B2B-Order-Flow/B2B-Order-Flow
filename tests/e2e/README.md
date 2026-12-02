@@ -6,7 +6,7 @@
 | ---------- | -------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
 | `fixtures` | Тестовые организации: контрольные суммы ИНН и ОГРН, уникальность                                                                 | Нет                             |
 | `mocks`    | Контракты трёх моков из `docs/system/integrations.md`: ответы по ИНН, 404 в формате `problem+json`, `X-Correlation-Id`, сбои CRM | Моки с открытыми портами        |
-| `api`      | SC-01 от черновика до закрытия, шаги 1–10. Остальные сценарии помечены `test.fixme`                                              | Стенд DEMO, запросы через Nginx |
+| `api`      | SC-01, SC-02 с возвратом и пересборкой, SC-03 со стройкой. Каждый маршрут проверяется до закрытия                                | Стенд DEMO, запросы через Nginx |
 
 ## Запуск
 
@@ -38,9 +38,9 @@ DEMO_PASSWORD="$demo_password" npm run test:api
 unset demo_password
 ```
 
-`API_URL` по умолчанию указывает на `http://localhost`. Если в `.env` задан, например, `HTTP_PORT=8090`, выполни `export API_URL=http://localhost:8090` перед запуском теста. Тест читает общий пароль из `DEMO_PASSWORD`. Без него SC-01 пропускается. Тест сам создаёт заявку. [Демо-пользователи и компании](../../infra/seed/README.md)
+`API_URL` по умолчанию указывает на `http://localhost`. Если в `.env` задан, например, `HTTP_PORT=8090`, выполни `export API_URL=http://localhost:8090` перед запуском теста. Тесты читают общий пароль из `DEMO_PASSWORD`. Без пароля сценарии DEMO пропускаются. Каждый тест создаёт свою заявку. [Демо-пользователи и компании](../../infra/seed/README.md)
 
-Полный прогон SC-01 требует реализации переходов ядра из [PR #54](https://github.com/B2B-Order-Flow/B2B-Order-Flow/pull/54). В GitHub Actions сейчас запускаются `fixtures` и `mocks`. Для `mocks` адреса можно переопределить через `MOCK_CRM_URL`, `MOCK_BILLING_URL`, `MOCK_REGISTRY_URL` (по умолчанию `localhost:8081`, `8082`, `8083`).
+В GitHub Actions сейчас запускаются `fixtures` и `mocks`. Для `mocks` адреса можно переопределить через `MOCK_CRM_URL`, `MOCK_BILLING_URL`, `MOCK_REGISTRY_URL` (по умолчанию `localhost:8081`, `8082`, `8083`).
 
 Отчёт: `npx playwright show-report`.
 

@@ -72,17 +72,22 @@ export async function act<T = Req>(
   token: string,
   path: string,
   data: Record<string, unknown>,
+  method: 'POST' | 'PATCH' = 'POST',
 ): Promise<T> {
   // submit ждёт опроса CRM, биллинга и справочника, поэтому таймаут с запасом
-  const res = await request.post(url(path), { headers: auth(token), data, timeout: 15_000 });
-  if (!res.ok()) throw new Error(`POST ${path}: ${res.status()} ${await res.text()}`);
+  const res = await request.fetch(url(path), { method, headers: auth(token), data, timeout: 15_000 });
+  if (!res.ok()) throw new Error(`${method} ${path}: ${res.status()} ${await res.text()}`);
   return res.json();
 }
 
-export async function getRequest(request: APIRequestContext, token: string, id: string): Promise<Req> {
-  const res = await request.get(url(`/requests/${id}`), { headers: auth(token) });
-  if (!res.ok()) throw new Error(`GET /requests/${id}: ${res.status()}`);
+export async function get<T>(request: APIRequestContext, token: string, path: string): Promise<T> {
+  const res = await request.get(url(path), { headers: auth(token) });
+  if (!res.ok()) throw new Error(`GET ${path}: ${res.status()} ${await res.text()}`);
   return res.json();
+}
+
+export function getRequest(request: APIRequestContext, token: string, id: string): Promise<Req> {
+  return get<Req>(request, token, `/requests/${id}`);
 }
 
 export function stageOf(req: Req, type: string): Stage {
