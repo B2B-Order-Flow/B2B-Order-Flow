@@ -340,6 +340,10 @@ class CoreApiContractTest {
         assertTrue(description.contains("сбрасывает подтверждение"),
                 "Повторный /costs должен сбрасывать подтверждение финансового контролёра");
         assertTrue(description.contains("OPEN"), "Повторный вызов ограничен открытым запросом");
+        assertTrue(description.contains("numeric(14,2)"),
+                "Контракт фиксирует проверку суммы позиций и предела numeric(14,2)");
+        assertTrue(description.contains("суммой позиций"),
+                "Итог затрат должен сверяться с расшифровкой");
     }
 
     @Test
@@ -364,6 +368,18 @@ class CoreApiContractTest {
         String description = String.valueOf(schema("CancellationMethod").get("description"));
         assertTrue(description.contains("docs/business/business-process.md"),
                 "Способ отмены описан в бизнес-процессе, а не в docs/system");
+    }
+
+    @Test
+    void cancellationViewExposesUnilateralAvailabilityToAllParties() {
+        Map<String, Object> property = asMap(properties("CancellationRequestView")
+                .get("unilateralAvailable"), "CancellationRequestView.unilateralAvailable");
+        assertEquals("boolean", property.get("type"));
+        String description = String.valueOf(property.get("description"));
+        assertTrue(description.contains("всем сторонам"),
+                "Готовность T21b видна клиенту и оператору, а не только ролям оператора");
+        assertTrue(description.contains("UNILATERAL"),
+                "Описание фиксирует, что method становится UNILATERAL после решения");
     }
 
     @Test

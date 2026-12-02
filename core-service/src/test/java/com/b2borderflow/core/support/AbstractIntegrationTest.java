@@ -135,6 +135,7 @@ public abstract class AbstractIntegrationTest {
     void cleanDatabase() {
         jdbc.execute("""
                 truncate table audit_log, notification, ws_ticket, sla_pause, sla_timer,
+                    approval_decision, cancellation_request,
                     external_check, request_revision, request_stage,
                     service_offer, idempotency_key, request, membership_role, company_membership,
                     operator_role, company, app_user cascade

@@ -58,6 +58,7 @@ public class RequestWorkflowService {
     private final AppUserRepository userRepository;
     private final OperatorRoleRepository operatorRoleRepository;
     private final RequestRevisionRepository revisionRepository;
+    private final RequestRevisionService revisionService;
     private final ExternalCheckRepository externalCheckRepository;
     private final ServiceOfferRepository serviceOfferRepository;
     private final RequestAccessPolicy accessPolicy;
@@ -73,6 +74,7 @@ public class RequestWorkflowService {
                                   AppUserRepository userRepository,
                                   OperatorRoleRepository operatorRoleRepository,
                                   RequestRevisionRepository revisionRepository,
+                                  RequestRevisionService revisionService,
                                   ExternalCheckRepository externalCheckRepository,
                                   ServiceOfferRepository serviceOfferRepository,
                                   RequestAccessPolicy accessPolicy,
@@ -87,6 +89,7 @@ public class RequestWorkflowService {
         this.userRepository = userRepository;
         this.operatorRoleRepository = operatorRoleRepository;
         this.revisionRepository = revisionRepository;
+        this.revisionService = revisionService;
         this.externalCheckRepository = externalCheckRepository;
         this.serviceOfferRepository = serviceOfferRepository;
         this.accessPolicy = accessPolicy;
@@ -123,13 +126,10 @@ public class RequestWorkflowService {
                 .map(revision -> revision.getRevisionNo() + 1)
                 .orElse(1);
 
-        RequestRevision revision = new RequestRevision();
-        revision.setRequestId(requestId);
-        revision.setRevisionNo(revisionNo);
-        revision.setReason(RevisionReason.SUBMIT);
-        revision.setCreatedBy(actor.id());
-        revision.setParamsSnapshot(RequestViewFactory.snapshot(request));
-        revisionRepository.save(revision);
+        ServiceOffer selectedOffer = request.getSelectedOfferId() == null
+                ? null
+                : serviceOfferRepository.findById(request.getSelectedOfferId()).orElse(null);
+        revisionService.create(request, selectedOffer, RevisionReason.SUBMIT, actor.id());
 
         OffsetDateTime now = OffsetDateTime.now(clock);
         request.setStatus(RequestStatus.DATA_CHECK);

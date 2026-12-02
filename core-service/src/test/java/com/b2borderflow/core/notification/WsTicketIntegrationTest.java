@@ -46,7 +46,9 @@ class WsTicketIntegrationTest extends AbstractIntegrationTest {
         ApiResponse issued = get("/internal/v1/ws/ticket", token, Role.SALES_MANAGER);
         String ticket = (String) issued.body().get("ticket");
 
-        jdbc.update("update ws_ticket set expires_at = now() - interval '1 second' where used_at is null");
+        // Запас в минуту компенсирует расхождение часов контейнера БД и JVM
+        // (на некоторых раннерах оно достигает нескольких секунд).
+        jdbc.update("update ws_ticket set expires_at = now() - interval '1 minute' where used_at is null");
 
         ApiResponse redeemed = request(HttpMethod.POST, "/internal/v1/ws/ticket/redeem",
                 internalHeaders(), Map.of("ticket", ticket));

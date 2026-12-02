@@ -635,11 +635,28 @@ components:
         requestClass: {type: string}
         construction: {type: boolean}
         stages: {type: array, items: {type: object, additionalProperties: true}}
+    CancellationRequestView:
+      type: object
+      additionalProperties: true
+      properties:
+        id: {type: string, format: uuid}
+        requestId: {type: string, format: uuid}
+        status: {type: string, enum: [OPEN, ACCEPTED, WITHDRAWN, REJECTED, EXPIRED]}
+        initiator: {type: string, enum: [CLIENT, OPERATOR]}
+        method: {type: string, enum: [UNILATERAL, AGREEMENT]}
+        unilateralAvailable:
+          type: boolean
+          description: >-
+            EC-22/T21b: клиент отклонил утверждённые условия или не ответил до
+            истечения срока ответа; руководитель B2B может завершить отмену
+            односторонне. Флаг виден всем сторонам открытого запроса, а
+            method становится UNILATERAL только после решения руководителя.
+        version: {type: integer, format: int64}
     CancellationRequestPage:
       type: object
       required: [content, page]
       properties:
-        content: {type: array, items: {type: object, additionalProperties: true}}
+        content: {type: array, items: {$ref: '#/components/schemas/CancellationRequestView'}}
         page: {$ref: '#/components/schemas/PageInfo'}
     DictionaryView:
       type: object

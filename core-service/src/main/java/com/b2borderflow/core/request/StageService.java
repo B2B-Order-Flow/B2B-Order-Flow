@@ -37,6 +37,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -70,11 +71,10 @@ public class StageService {
             RequestStageStatus.IN_PROGRESS,
             RequestStageStatus.RETURNED);
 
-    /** Согласование, которое ещё не принято, удерживает волну от перехода дальше. */
-    private static final Set<RequestStageStatus> OPEN_APPROVAL_STATUSES = EnumSet.of(
+    /** Согласование удерживает волну, пока по нему не принято решение (RETURNED уже решён). */
+    private static final Set<RequestStageStatus> PENDING_APPROVAL_STATUSES = EnumSet.of(
             RequestStageStatus.QUEUED,
-            RequestStageStatus.IN_PROGRESS,
-            RequestStageStatus.RETURNED);
+            RequestStageStatus.IN_PROGRESS);
 
     /** Деньги приходят строкой: ровно два знака после точки (api-contract.md, 10.1). */
     private static final Pattern MONEY = Pattern.compile("^[0-9]+\\.[0-9]{2}$");
@@ -92,6 +92,7 @@ public class StageService {
     private final RoutingService routingService;
     private final RoutingParametersFactory routingParametersFactory;
     private final StageViewMapper stageViewMapper;
+    private final RouteRebuildService routeRebuildService;
     private final Clock clock;
 
     public StageService(RequestStageRepository stageRepository,
@@ -107,6 +108,7 @@ public class StageService {
                         RoutingService routingService,
                         RoutingParametersFactory routingParametersFactory,
                         StageViewMapper stageViewMapper,
+                        @org.springframework.context.annotation.Lazy RouteRebuildService routeRebuildService,
                         Clock clock) {
         this.stageRepository = stageRepository;
         this.requestRepository = requestRepository;
@@ -121,6 +123,7 @@ public class StageService {
         this.routingService = routingService;
         this.routingParametersFactory = routingParametersFactory;
         this.stageViewMapper = stageViewMapper;
+        this.routeRebuildService = routeRebuildService;
         this.clock = clock;
     }
 
@@ -151,7 +154,7 @@ public class StageService {
                 ? stageRepository.findByStatusOrderByCreatedAtAsc(statusFilter)
                 : stageRepository.findByQueueRoleAndStatusOrderByCreatedAtAsc(filterRole, statusFilter);
 
-        return toPage(stages, actor, page, size, sort);
+        return toPage(excludeFrozen(stages), actor, page, size, sort);
     }
 
     @Transactional(readOnly = true)
@@ -163,7 +166,7 @@ public class StageService {
 
         List<RequestStage> stages = stageRepository
                 .findByAssigneeIdAndStatusInOrderByCreatedAtAsc(actor.id(), ACTIVE_STAGE_STATUSES);
-        return toPage(stages, actor, page, size, null);
+        return toPage(excludeFrozen(stages), actor, page, size, null);
     }
 
     // --- команды ---
@@ -177,6 +180,7 @@ public class StageService {
 
         RequestStage stage = loadStage(stageId);
         Request request = loadRequest(stage);
+        requireNotFrozen(request);
         requireStageVersion(stage, expectedVersion);
         if (stage.getStatus() != RequestStageStatus.QUEUED) {
             throw stageAlreadyDecided(stage);
@@ -209,6 +213,7 @@ public class StageService {
 
         RequestStage stage = loadStage(stageId);
         Request request = loadRequest(stage);
+        requireNotFrozen(request);
         requireStageVersion(stage, payload.getVersion());
         if (!ACTIVE_STAGE_STATUSES.contains(stage.getStatus())) {
             throw stageAlreadyDecided(stage);
@@ -253,9 +258,12 @@ public class StageService {
         Request request = loadRequest(stage);
         requireStageVersion(stage, payload.getVersion());
 
+        if (stage.getType() == RequestStageType.RECHECK_TECH) {
+            return recheckResult(stage, request, actor, payload);
+        }
         if (stage.getType() != RequestStageType.TECH_CHECK) {
             throw ApiException.illegalTransition(
-                    "Результат ТВ вносится только на этапе TECH_CHECK; повторная проверка — неделя 3");
+                    "Результат ТВ вносится только на этапе TECH_CHECK или RECHECK_TECH");
         }
         if (stage.getStatus() != RequestStageStatus.IN_PROGRESS
                 || !actor.id().equals(stage.getAssigneeId())) {
@@ -284,6 +292,148 @@ public class StageService {
         return acceptByTechResult(stage, request, actor, result, construction, now);
     }
 
+    /**
+     * T15b: результат повторной ТВ. Без смены условий заявка возвращается в
+     * {@code IN_EXECUTION} с тем же этапом исполнения и снятой паузой
+     * {@code RECHECK_TECH}; при смене условий маршрут пересобирается, решения
+     * согласующих сохраняются по scope_hash, а новое подписание создаётся заново.
+     * «Нет» на повторной ТВ — не отклонение: заявка остаётся в {@code TECH_CHECK}
+     * до запроса на отмену (docs/system/status-model.md, T15b).
+     */
+    private StageView recheckResult(RequestStage stage, Request request, CurrentUser actor,
+                                    TechResultPayload payload) {
+        if (stage.getStatus() != RequestStageStatus.IN_PROGRESS
+                || !actor.id().equals(stage.getAssigneeId())) {
+            throw stageAlreadyDecided(stage);
+        }
+        if (request.getStatus() != RequestStatus.TECH_CHECK) {
+            throw ApiException.illegalTransition("Заявка не находится на проверке ТВ");
+        }
+        com.b2borderflow.core.api.model.TechResult requested = payload.getResult();
+        if (requested == null) {
+            throw ApiException.validation("Укажите результат ТВ",
+                    List.of(new Violation("result", "REQUIRED", "Результат обязателен")));
+        }
+        com.b2borderflow.core.request.TechResult result =
+                com.b2borderflow.core.request.TechResult.valueOf(requested.name());
+        OffsetDateTime now = OffsetDateTime.now(clock);
+        if (result == com.b2borderflow.core.request.TechResult.NONE) {
+            // Повторная ТВ «нет» — не отклонение: заявка остаётся в TECH_CHECK до
+            // запроса на отмену. Причина обязательна и сохраняется в истории.
+            String reasonCode = validateTechRejectReason(payload);
+            request.setTechResult(com.b2borderflow.core.request.TechResult.NONE.name());
+            request.setTechRejectReasonCode(reasonCode);
+            request.setTechRejectReason(normalizeComment(payload.getComment()));
+            requestRepository.saveAndFlush(request);
+            finishStage(stage, RequestStageStatus.DONE, now);
+            auditRecheck(actor, request, stage, "T15b", result, false, null,
+                    reasonCode, payload.getComment());
+            // T15b «нет» — не первичное отклонение T05: заявка остаётся в
+            // TECH_CHECK, поэтому уходит общее STATUS_CHANGED с деталями перехода.
+            notificationService.notifyAuthorAndManager(request, NotificationEvent.STATUS_CHANGED,
+                    Map.of("transition", "T15b",
+                            "result", result.name(),
+                            "reasonCode", reasonCode,
+                            "status", RequestStatus.TECH_CHECK.name()));
+            return stageViewMapper.toView(stage, request.getNumber(), false);
+        }
+
+        ConstructionTerms construction = result == com.b2borderflow.core.request.TechResult.WITH_CONSTRUCTION
+                ? requireConstructionTerms(payload)
+                : null;
+        ServiceOffer offer = request.getSelectedOfferId() == null
+                ? null
+                : serviceOfferRepository.findById(request.getSelectedOfferId()).orElse(null);
+        java.util.Map<String, Object> snapshot = request.getRouteSnapshot();
+        request.setTechResult(result.name());
+        if (construction != null) {
+            request.setCapex(construction.capex());
+            request.setConstructionDays(construction.days());
+        }
+        RoutePlan newPlan = finalRoute(request);
+        boolean changed = snapshot == null
+                || !RoutePlan.fromSnapshot(snapshot).equals(newPlan)
+                || RouteSnapshots.parametersChanged(snapshot, request, offer);
+        if (!changed) {
+            String previousStatus = request.getStatus().name();
+            request.setStatus(RequestStatus.IN_EXECUTION);
+            request.setStatusChangedAt(now);
+            requestRepository.saveAndFlush(request);
+            finishStage(stage, RequestStageStatus.DONE, now);
+            slaTimerService.resumePauses(request.getId(),
+                    com.b2borderflow.core.sla.PauseReasonCode.RECHECK_TECH);
+            auditRecheck(actor, request, stage, "T15b", result, false, previousStatus, null, null);
+            notificationService.notifyAuthorAndManager(request, NotificationEvent.STATUS_CHANGED,
+                    Map.of("status", RequestStatus.IN_EXECUTION.name()));
+            return stageViewMapper.toView(stage, request.getNumber(), false);
+        }
+
+        String previousStatus = request.getStatus().name();
+        // Новые условия подписываются заново: отметка «договор отправлен» сбрасывается.
+        request.setContractSentAt(null);
+        RouteRebuildService.RebuildResult rebuilt =
+                routeRebuildService.rebuild(request, offer, actor.id(), now);
+        finishStage(stage, RequestStageStatus.DONE, now);
+        supersedeSigningStage(request, now);
+
+        request.setStatus(rebuilt.approvalsRequired() ? RequestStatus.IN_APPROVAL
+                : RequestStatus.CONTRACT_SIGNING);
+        request.setStatusChangedAt(now);
+        requestRepository.saveAndFlush(request);
+        if (request.getStatus() == RequestStatus.IN_APPROVAL) {
+            resolveApprovalWave(request, now);
+        }
+        if (request.getStatus() == RequestStatus.CONTRACT_SIGNING
+                && findActiveStage(request.getId(), RequestStageType.CONTRACT_SIGNING).isEmpty()) {
+            createStage(request, RequestStageType.CONTRACT_SIGNING, null, request.getManagerId(),
+                    RequestStageStatus.IN_PROGRESS, List.of());
+        }
+
+        auditRecheck(actor, request, stage, "T15b", result, true, previousStatus, null, null);
+        auditService.record(actor, request.getCompanyId(), request.getId(),
+                AuditAction.REQUEST_STATUS_CHANGED, "REQUEST", request.getId(),
+                previousStatus, request.getStatus().name(), null,
+                Map.of("transition", "T15b",
+                        "routeVersion", request.getRouteVersion(),
+                        "rebuilt", true));
+        notificationService.notifyAuthorAndManager(request, NotificationEvent.STATUS_CHANGED,
+                Map.of("status", request.getStatus().name()));
+        return stageViewMapper.toView(stage, request.getNumber(), false);
+    }
+
+    private void supersedeSigningStage(Request request, OffsetDateTime now) {
+        for (RequestStage candidate : stageRepository.findByRequestIdOrderByCreatedAtAsc(request.getId())) {
+            if (candidate.getType() == RequestStageType.CONTRACT_SIGNING
+                    && (candidate.getStatus() == RequestStageStatus.DONE
+                    || candidate.getStatus() == RequestStageStatus.IN_PROGRESS
+                    || candidate.getStatus() == RequestStageStatus.QUEUED)) {
+                candidate.setStatus(RequestStageStatus.SUPERSEDED);
+                candidate.setFinishedAt(now);
+                stageRepository.saveAndFlush(candidate);
+                slaTimerService.stopStageTimer(candidate);
+            }
+        }
+    }
+
+    private void auditRecheck(CurrentUser actor, Request request, RequestStage stage,
+                              String transition, com.b2borderflow.core.request.TechResult result,
+                              boolean rebuilt, String previousStatus,
+                              String reasonCode, String comment) {
+        Map<String, Object> details = new HashMap<>();
+        details.put("transition", transition);
+        details.put("result", result.name());
+        details.put("rebuilt", rebuilt);
+        details.put("stageId", stage.getId().toString());
+        if (previousStatus != null) {
+            details.put("previousStatus", previousStatus);
+        }
+        if (reasonCode != null) {
+            details.put("reasonCode", reasonCode);
+        }
+        auditStage(actor, request, stage, AuditAction.REQUEST_TECH_RECHECK_FINISHED,
+                normalizeComment(comment), details);
+    }
+
     @Transactional
     public StageView complete(UUID stageId, long expectedVersion) {
         CurrentUser actor = currentUserProvider.current();
@@ -294,15 +444,18 @@ public class StageService {
         requireStageVersion(stage, expectedVersion);
 
         if (stage.getType() != RequestStageType.INSTALLATION
-                && stage.getType() != RequestStageType.CONSTRUCTION) {
+                && stage.getType() != RequestStageType.CONSTRUCTION
+                && stage.getType() != RequestStageType.REMEDIATION) {
             throw ApiException.illegalTransition(
-                    "Завершить командой complete можно только этап монтажа или стройки");
+                    "Завершить командой complete можно этап монтажа, стройки или устранения замечаний");
         }
         if (stage.getStatus() != RequestStageStatus.IN_PROGRESS
                 || !actor.id().equals(stage.getAssigneeId())) {
             throw stageAlreadyDecided(stage);
         }
-        if (request.getStatus() != RequestStatus.IN_EXECUTION) {
+        if (request.getStatus() != RequestStatus.IN_EXECUTION
+                && !(stage.getType() == RequestStageType.REMEDIATION
+                && request.getStatus() == RequestStatus.ACTIVATED)) {
             throw ApiException.illegalTransition("Заявка не находится в исполнении");
         }
 
@@ -310,6 +463,12 @@ public class StageService {
         RequestStage finished = finishStage(stage, RequestStageStatus.DONE, now);
         auditStage(actor, request, finished, AuditAction.STAGE_COMPLETED,
                 "Этап исполнения завершён", null);
+
+        if (stage.getType() == RequestStageType.REMEDIATION) {
+            // T17: после устранения замечаний менеджер повторно отправляет акт,
+            // и срок приёмки запускается заново (status-model.md, 6.1.2).
+            return stageViewMapper.toView(finished, request.getNumber(), false);
+        }
 
         RequestStageType next = stage.getType() == RequestStageType.CONSTRUCTION
                 ? RequestStageType.INSTALLATION
@@ -400,7 +559,7 @@ public class StageService {
         // согласующих завершают этап через этот метод, поэтому продвижение
         // волны живёт рядом с завершением этапа.
         if (status == RequestStageStatus.DONE && saved.getType().isApproval()) {
-            advanceApprovalRoute(loadRequest(saved), now);
+            resolveApprovalWave(loadRequest(saved), now);
         }
         return saved;
     }
@@ -415,28 +574,13 @@ public class StageService {
 
     private void rejectByTechResult(RequestStage stage, Request request, CurrentUser actor,
                                     TechResultPayload payload, OffsetDateTime now) {
-        String reasonCode = payload.getReasonCode();
-        if (reasonCode == null || reasonCode.isBlank()) {
-            throw ApiException.validation("Укажите причину отказа",
-                    List.of(new Violation("reasonCode", "REQUIRED", "Причина обязательна")));
-        }
-        RejectionReason rejectionReason = rejectionReasonRepository.findByCodeAndActiveTrue(reasonCode)
-                .orElseThrow(() -> ApiException.validation("Неизвестная причина отказа",
-                        List.of(new Violation("reasonCode", "INVALID", "Код отсутствует в справочнике"))));
-        if (!"OTHER".equals(reasonCode) && !"TECH_CHECK".equals(rejectionReason.getStageType())) {
-            throw ApiException.validation("Причина не соответствует шагу",
-                    List.of(new Violation("reasonCode", "INVALID", "Код не относится к технической проверке")));
-        }
-        if ("OTHER".equals(reasonCode)
-                && (payload.getComment() == null || payload.getComment().isBlank())) {
-            throw ApiException.validation("Для причины OTHER нужен комментарий",
-                    List.of(new Violation("comment", "REQUIRED", "Комментарий обязателен")));
-        }
+        String reasonCode = validateTechRejectReason(payload);
+        String comment = normalizeComment(payload.getComment());
 
         String previousStatus = request.getStatus().name();
         request.setTechResult(com.b2borderflow.core.request.TechResult.NONE.name());
         request.setTechRejectReasonCode(reasonCode);
-        request.setTechRejectReason(payload.getComment());
+        request.setTechRejectReason(comment);
         request.setStatus(RequestStatus.REJECTED);
         request.setStatusChangedAt(now);
         requestRepository.saveAndFlush(request);
@@ -449,7 +593,7 @@ public class StageService {
         details.put("result", "NONE");
         details.put("reasonCode", reasonCode);
         auditStage(actor, request, stage, AuditAction.REQUEST_TECH_RESULT_SET,
-                payload.getComment(), details);
+                comment, details);
         auditService.record(actor, request.getCompanyId(), request.getId(),
                 AuditAction.REQUEST_STATUS_CHANGED, "REQUEST", request.getId(),
                 previousStatus, RequestStatus.REJECTED.name(), null, Map.of("transition", "T05"));
@@ -473,7 +617,10 @@ public class StageService {
         RoutePlan finalRoute = finalRoute(request);
         // T06 фиксирует окончательный маршрут: вторая волна должна читать его снимок,
         // а не пересчитывать пороги из routing_config (routing-rules.md, 4 и 6.1).
-        request.setRouteSnapshot(finalRoute.toSnapshot());
+        ServiceOffer offer = request.getSelectedOfferId() == null
+                ? null
+                : serviceOfferRepository.findById(request.getSelectedOfferId()).orElse(null);
+        request.setRouteSnapshot(RouteSnapshots.withParameters(finalRoute, request, offer));
         boolean approvals = finalRoute.requiresApprovals();
 
         String previousStatus = request.getStatus().name();
@@ -551,11 +698,15 @@ public class StageService {
     }
 
     /**
-     * T09/T11: когда в текущей волне нет незавершённых согласований, создаётся
-     * управленческое (волна 2), иначе — переход к подписанию договора
+     * T09/T11: волна согласований завершена, когда в ней не осталось этапов
+     * в {@code QUEUED}/{@code IN_PROGRESS}. Если в завершённой волне есть
+     * {@code RETURNED}, заявка уходит в доработку даже при последнем
+     * «Согласовать»; следующая волна не создаётся и T11 не выполняется.
+     * Иначе создаётся управленческое (волна 2) либо выполняется T11
      * (status-model.md, T09 и T11; routing-rules.md, 6.3).
      */
-    private void advanceApprovalRoute(Request request, OffsetDateTime now) {
+    @Transactional
+    public void resolveApprovalWave(Request request, OffsetDateTime now) {
         if (request.getStatus() != RequestStatus.IN_APPROVAL) {
             return;
         }
@@ -567,7 +718,15 @@ public class StageService {
         if (approvals.isEmpty()) {
             return;
         }
-        if (approvals.stream().anyMatch(stage -> OPEN_APPROVAL_STATUSES.contains(stage.getStatus()))) {
+        if (approvals.stream().anyMatch(stage -> PENDING_APPROVAL_STATUSES.contains(stage.getStatus()))) {
+            return;
+        }
+
+        List<RequestStage> returned = approvals.stream()
+                .filter(stage -> stage.getStatus() == RequestStageStatus.RETURNED)
+                .toList();
+        if (!returned.isEmpty()) {
+            startReworkAfterApprovals(request, returned, now);
             return;
         }
 
@@ -581,6 +740,31 @@ public class StageService {
         if (approvals.stream().allMatch(stage -> stage.getStatus() == RequestStageStatus.DONE)) {
             completeApprovals(request, now);
         }
+    }
+
+    /** T09: волна решена с возвратом — заявка на доработку, возвращённые этапы на паузе. */
+    private void startReworkAfterApprovals(Request request, List<RequestStage> returned, OffsetDateTime now) {
+        String previousStatus = request.getStatus().name();
+        request.setStatus(RequestStatus.REWORK);
+        request.setStatusChangedAt(now);
+        requestRepository.saveAndFlush(request);
+
+        for (RequestStage stage : returned) {
+            stage.setFinishedAt(now);
+            stageRepository.saveAndFlush(stage);
+            slaTimerService.pauseStage(stage, com.b2borderflow.core.sla.PauseReasonCode.REWORK,
+                    "Возврат на доработку с этапа согласования");
+            notificationService.notifyManager(request, NotificationEvent.APPROVAL_RETURNED,
+                    Map.of("stageType", stage.getType().name(), "status", RequestStatus.REWORK.name()));
+        }
+
+        auditService.recordSystem(request.getCompanyId(), request.getId(),
+                AuditAction.REQUEST_STATUS_CHANGED, "REQUEST", request.getId(),
+                previousStatus, RequestStatus.REWORK.name(), null,
+                Map.of("transition", "T09",
+                        "returnedStages", returned.stream().map(stage -> stage.getId().toString()).toList()));
+        notificationService.notifyAuthorAndManager(request, NotificationEvent.STATUS_CHANGED,
+                Map.of("status", RequestStatus.REWORK.name()));
     }
 
     /**
@@ -674,6 +858,61 @@ public class StageService {
                     List.of(new Violation("constructionDays", "INVALID", "Календарные дни, не меньше 1")));
         }
         return new ConstructionTerms(capex, days);
+    }
+
+    /**
+     * Причина результата ТВ проверяется по справочнику {@code TECH_CHECK};
+     * для {@code OTHER} обязателен комментарий. Общая проверка для T05 и T15b.
+     */
+    private String validateTechRejectReason(TechResultPayload payload) {
+        String reasonCode = payload.getReasonCode();
+        if (reasonCode == null || reasonCode.isBlank()) {
+            throw ApiException.validation("Укажите причину отказа",
+                    List.of(new Violation("reasonCode", "REQUIRED", "Причина обязательна")));
+        }
+        RejectionReason rejectionReason = rejectionReasonRepository.findByCodeAndActiveTrue(reasonCode)
+                .orElseThrow(() -> ApiException.validation("Неизвестная причина отказа",
+                        List.of(new Violation("reasonCode", "INVALID", "Код отсутствует в справочнике"))));
+        if (!"OTHER".equals(reasonCode) && !"TECH_CHECK".equals(rejectionReason.getStageType())) {
+            throw ApiException.validation("Причина не соответствует шагу",
+                    List.of(new Violation("reasonCode", "INVALID", "Код не относится к технической проверке")));
+        }
+        if ("OTHER".equals(reasonCode) && normalizeComment(payload.getComment()) == null) {
+            throw ApiException.validation("Для причины OTHER нужен комментарий",
+                    List.of(new Violation("comment", "REQUIRED", "Комментарий обязателен")));
+        }
+        return reasonCode;
+    }
+
+    private static String normalizeComment(String value) {
+        return value == null || value.isBlank() ? null : value.trim();
+    }
+
+    /**
+     * T20 замораживает открытые этапы: они остаются в {@code QUEUED}/{@code IN_PROGRESS},
+     * но не должны попадать в очередь и браться по командам со старого экрана.
+     */
+    private List<RequestStage> excludeFrozen(List<RequestStage> stages) {
+        if (stages.isEmpty()) {
+            return stages;
+        }
+        Set<UUID> frozen = requestRepository.findAllById(
+                        stages.stream().map(RequestStage::getRequestId).distinct().toList())
+                .stream()
+                .filter(request -> request.getStatus() == RequestStatus.CANCEL_REQUESTED)
+                .map(Request::getId)
+                .collect(Collectors.toSet());
+        if (frozen.isEmpty()) {
+            return stages;
+        }
+        return stages.stream().filter(stage -> !frozen.contains(stage.getRequestId())).toList();
+    }
+
+    private static void requireNotFrozen(Request request) {
+        if (request.getStatus() == RequestStatus.CANCEL_REQUESTED) {
+            throw ApiException.illegalTransition(
+                    "Заявка заморожена: рассматривается запрос на отмену");
+        }
     }
 
     private void cancelOtherOpenStages(Request request, RequestStage completed,

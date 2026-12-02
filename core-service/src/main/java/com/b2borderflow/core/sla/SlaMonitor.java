@@ -47,6 +47,7 @@ public class SlaMonitor {
     private final RequestStageRepository stageRepository;
     private final NotificationService notificationService;
     private final AuditService auditService;
+    private final com.b2borderflow.core.cancellation.CancellationService cancellationService;
     private final SlaProperties properties;
     private final Clock clock;
 
@@ -56,6 +57,7 @@ public class SlaMonitor {
                       RequestStageRepository stageRepository,
                       NotificationService notificationService,
                       AuditService auditService,
+                      com.b2borderflow.core.cancellation.CancellationService cancellationService,
                       SlaProperties properties,
                       Clock clock) {
         this.timerRepository = timerRepository;
@@ -64,6 +66,7 @@ public class SlaMonitor {
         this.stageRepository = stageRepository;
         this.notificationService = notificationService;
         this.auditService = auditService;
+        this.cancellationService = cancellationService;
         this.properties = properties;
         this.clock = clock;
     }
@@ -103,6 +106,11 @@ public class SlaMonitor {
                 : stageRepository.findById(timer.getStageId()).orElse(null);
         boolean stageTimer = timer.getKind() == SlaTimerKind.STAGE_SLA && stage != null;
 
+        if (timer.getKind() == SlaTimerKind.CANCEL_RESPONSE) {
+            processCancellationResponse(timer, request, now);
+            return;
+        }
+
         if (timer.getWarnedAt() == null && due(timer.getWarnAt(), now)) {
             warn(timer, request, stage, now);
         }
@@ -116,8 +124,26 @@ public class SlaMonitor {
         timerRepository.save(timer);
     }
 
-    private void processPause(SlaTimer timer, OffsetDateTime now) {
-        Optional<SlaPause> pauseOptional =
+    /**
+     * Контрольный срок ответа на запрос об отмене: предупреждение — стороне,
+     * которая должна ответить; по истечении клиентский запрос снимается T22
+     * «истёк», запрос оператора эскалируется руководителю B2B (sla.md, 8).
+     */
+    private void processCancellationResponse(SlaTimer timer, Request request, OffsetDateTime now) {
+        if (timer.getWarnedAt() == null && due(timer.getWarnAt(), now)) {
+            timer.setWarnedAt(now);
+            cancellationService.handleResponseWarning(request.getId());
+        }
+        if (timer.getBreachedAt() == null && due(timer.getDueAt(), now)) {
+            timer.setBreachedAt(now);
+            timer.setEscalationLevel((short) Math.max(timer.getEscalationLevel(), 1));
+            cancellationService.handleResponseDeadline(request.getId());
+        }
+        timer.setNextEventAt(nextEvent(timer, false, now));
+        timerRepository.save(timer);
+    }
+
+    private void processPause(SlaTimer timer, OffsetDateTime now) {        Optional<SlaPause> pauseOptional =
                 pauseRepository.findFirstByTimerIdAndEndedAtIsNullOrderByStartedAtDesc(timer.getId());
         Optional<Request> requestOptional = requestRepository.findByIdAndDeletedAtIsNull(timer.getRequestId());
         if (pauseOptional.isEmpty() || requestOptional.isEmpty()) {

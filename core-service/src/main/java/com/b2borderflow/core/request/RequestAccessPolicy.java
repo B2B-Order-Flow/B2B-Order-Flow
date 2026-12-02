@@ -1,6 +1,8 @@
 package com.b2borderflow.core.request;
 
 import com.b2borderflow.core.audit.AuditService;
+import com.b2borderflow.core.cancellation.CancellationRequestRepository;
+import com.b2borderflow.core.cancellation.CancellationStatus;
 import com.b2borderflow.core.domain.Role;
 import com.b2borderflow.core.error.ApiException;
 import com.b2borderflow.core.error.ErrorCode;
@@ -26,13 +28,16 @@ public class RequestAccessPolicy {
     private final ExternalCheckRepository externalCheckRepository;
     private final RequestStageRepository stageRepository;
     private final AuditService auditService;
+    private final CancellationRequestRepository cancellationRequestRepository;
 
     public RequestAccessPolicy(ExternalCheckRepository externalCheckRepository,
                                RequestStageRepository stageRepository,
-                               AuditService auditService) {
+                               AuditService auditService,
+                               CancellationRequestRepository cancellationRequestRepository) {
         this.externalCheckRepository = externalCheckRepository;
         this.stageRepository = stageRepository;
         this.auditService = auditService;
+        this.cancellationRequestRepository = cancellationRequestRepository;
     }
 
     public void assertCanView(Request request, CurrentUser user) {
@@ -62,6 +67,13 @@ public class RequestAccessPolicy {
         }
         if (role == Role.SALES_MANAGER) {
             return user.id().equals(request.getManagerId()) || isInManagerQueue(request);
+        }
+        // Финансовый контролёр подтверждает затраты при отмене по соглашению,
+        // даже если он не участвовал в этапах этой заявки (roles.md, 6.6).
+        if (role == Role.FINANCE_CONTROLLER
+                && cancellationRequestRepository.existsByRequestIdAndStatus(
+                        request.getId(), CancellationStatus.OPEN)) {
+            return true;
         }
         return stageRepository.existsByRequestIdAndAssigneeId(request.getId(), user.id())
                 || stageRepository.existsByRequestIdAndQueueRoleAndStatus(
