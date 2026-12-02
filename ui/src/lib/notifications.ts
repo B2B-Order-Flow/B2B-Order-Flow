@@ -29,7 +29,18 @@ export function notificationText(item: NotificationView, reader: NotificationRea
     reason: typeof item.payload?.reason === 'string' ? item.payload.reason.trim() : '',
     client: reader.client,
     coordinator: reader.coordinator,
+    recheckNone: isRecheckNone(item),
   });
+}
+
+/**
+ * «Нет» на повторной проверке ТВ (T15b). По notifications.md это STATUS_CHANGED с transition T15b и result NONE;
+ * ядро сейчас шлёт TECH_RESULT_NONE, но заявка остаётся в TECH_CHECK — так её отличаем от отклонения (T05).
+ */
+function isRecheckNone(item: NotificationView): boolean {
+  const payload = item.payload ?? {};
+  if (item.eventType === 'STATUS_CHANGED') return payload.transition === 'T15b' && payload.result === 'NONE';
+  return item.eventType === 'TECH_RESULT_NONE' && payload.status === 'TECH_CHECK';
 }
 
 /** Есть что отмечать: по счётчику или по уже загруженному списку, если запрос счётчика не удался. */

@@ -347,3 +347,35 @@ describe('Тексты и переходы уведомлений', () => {
     expect(notificationTarget(note({ requestId: undefined, eventType: 'EXPORT_READY' }))).toBeNull();
   });
 });
+
+describe('Уведомление о повторной проверке ТВ «нет» (T15b)', () => {
+  const reader = { requestNumber: 'REQ-2026-000170', client: false, coordinator: false };
+  const item = (eventType: NotificationView['eventType'], payload: NotificationView['payload']): NotificationView => ({
+    id: 'n-1',
+    eventType,
+    requestId: 'r-1',
+    payload,
+    createdAt: '2026-12-02T09:00:00Z',
+  });
+  const expected =
+    'Заявка REQ-2026-000170: повторная проверка завершена. Подключение невозможно, заявка ожидает решения об отмене';
+
+  it.each([
+    [
+      'STATUS_CHANGED с transition T15b и result NONE (notifications.md)',
+      item('STATUS_CHANGED', { transition: 'T15b', result: 'NONE' }),
+    ],
+    ['TECH_RESULT_NONE со статусом TECH_CHECK (так шлёт ядро)', item('TECH_RESULT_NONE', { status: 'TECH_CHECK' })],
+  ])('%s — заявка не отклонена, ждёт решения об отмене', (_name, notification) => {
+    expect(notificationText(notification, reader)).toBe(expected);
+  });
+
+  it('обычный результат ТВ «нет» и другие переходы — прежние тексты', () => {
+    expect(notificationText(item('TECH_RESULT_NONE', {}), reader)).toBe(
+      'Заявка REQ-2026-000170 отклонена: нет технической возможности',
+    );
+    expect(notificationText(item('STATUS_CHANGED', { transition: 'T15b', result: 'AVAILABLE' }), reader)).toBe(
+      'Заявка REQ-2026-000170: статус изменён',
+    );
+  });
+});

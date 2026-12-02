@@ -400,6 +400,94 @@ export interface ContractConcludedPayload {
   version: number;
 }
 
+/** Проблема на объекте (T15): EC-11 или EC-22. */
+export type StageProblem = 'NO_ACCESS' | 'CONNECTION_IMPOSSIBLE';
+
+export interface StageProblemPayload {
+  problem: StageProblem;
+  comment: string;
+  version: number;
+}
+
+/** Просьба клиента изменить условия до подписания (T12). */
+export interface ContractChangeRequestPayload {
+  comment: string;
+  version: number;
+}
+
+/** Претензия клиента до приёмки (T17). */
+export interface DefectClaimPayload {
+  reason: string;
+  version: number;
+}
+
+// Отмена заявки — неделя 3 (core-api.yaml, Cancellation; api-contract.md §6.6)
+export type CancellationInitiator = 'CLIENT' | 'OPERATOR';
+export type CancellationMethod = 'UNILATERAL' | 'AGREEMENT';
+export type CancellationStatus = 'OPEN' | 'ACCEPTED' | 'WITHDRAWN' | 'REJECTED' | 'EXPIRED';
+
+/** Причина отмены (T19) или запроса на отмену (T20); version — версия заявки. */
+export interface CancellationReasonPayload {
+  reasonCode: string;
+  comment?: string;
+  version: number;
+}
+
+export interface CancellationCostItem {
+  description: string;
+  amount: string;
+}
+
+/** version здесь и ниже — версия запроса на отмену, а не заявки. */
+export interface CancellationCostsPayload {
+  amount: string;
+  breakdown: CancellationCostItem[];
+  comment?: string;
+  version: number;
+}
+
+export interface ConfirmCostsPayload {
+  confirmed: boolean;
+  /** Обязателен при confirmed = false. */
+  comment?: string;
+  version: number;
+}
+
+export interface CancellationRejectPayload {
+  comment: string;
+  version: number;
+}
+
+/** Запрос на отмену. Служебные поля (кто зафиксировал, подтвердил, утвердил) — только ролям оператора. */
+export interface CancellationRequestView {
+  id: string;
+  requestId: string;
+  requestStatus: RequestStatus;
+  initiator: CancellationInitiator;
+  method: CancellationMethod;
+  levelAtRequest: number;
+  status: CancellationStatus;
+  reasonCode: string;
+  reasonComment?: string;
+  previousStatus?: RequestStatus;
+  costAmount?: string;
+  costBreakdown?: CancellationCostItem[];
+  costFixedBy?: string;
+  costConfirmedBy?: string;
+  approvedBy?: string;
+  requestedBy?: string;
+  requestedAt: string;
+  resolvedAt?: string;
+  /** Условия готовы: сумма подтверждена финансовым контролёром или отмена утверждена руководителем. */
+  termsReady?: boolean;
+  /**
+   * T21b доступен: причина CONNECTION_IMPOSSIBLE, клиент отказался или истёк срок CANCEL_RESPONSE.
+   * Предложение для контракта ядра (#86), только ролям оператора. Пока ядро поле не отдаёт, его нет.
+   */
+  unilateralAvailable?: boolean;
+  version: number;
+}
+
 export interface TechResultPayload {
   result: TechResult;
   capex?: string;
@@ -463,6 +551,11 @@ export interface NotificationPayload {
   exportId?: string;
   /** Причина отказа: приходит у COMPANY_REJECTED через REST. */
   reason?: string;
+  /** Переход и результат ТВ: у STATUS_CHANGED после повторной проверки (notifications.md, T15b). */
+  transition?: string;
+  result?: string;
+  /** Статус заявки после события. */
+  status?: string;
 }
 
 export interface NotificationView {

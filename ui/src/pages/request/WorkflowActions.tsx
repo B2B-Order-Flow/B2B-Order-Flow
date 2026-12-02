@@ -16,18 +16,21 @@ import { TextField } from '../../components/ui/FormField';
 import { Notice } from '../../components/ui/Notice';
 import { approvalStageFor, isSelfApproval } from '../../lib/approvals';
 import { contractDateBounds } from '../../lib/format';
+import { activeRemediation, needsNewAct } from '../../lib/remediation';
 import { contractTypeOf } from '../../lib/requestView';
+import { canCreateRequest } from '../../session/roles';
 import { useSession } from '../../session/SessionProvider';
 import { texts } from '../../texts/ru';
 import { c } from '../../theme/tokens';
+import { ContractChangeAction, DefectClaimAction, ProblemAction } from './ExceptionActions';
 import { dateAt } from './labels';
 import { TechReturn } from './TechReturnAction';
 import { useRequestAction } from './useRequestAction';
 
 const t = texts.workflow;
 
-// Этапы исполнения, которые инженер ведёт из карточки (status-model.md §6.1.2). Устранение замечаний — с претензией клиента
-const ENGINEER_STAGES = new Set<StageType>(['CONSTRUCTION', 'INSTALLATION', 'ACTIVATION']);
+// Этапы, которые инженер ведёт из карточки (status-model.md §6.1.2); устранение замечаний — по претензии клиента
+const ENGINEER_STAGES = new Set<StageType>(['CONSTRUCTION', 'INSTALLATION', 'ACTIVATION', 'REMEDIATION']);
 
 /** Менеджер этой заявки: договор и акт отмечает только он (core: requireOwnerManager). */
 function useIsRequestManager(request: RequestView): boolean {
@@ -54,12 +57,23 @@ export function WorkflowActions({ request }: { request: RequestView }) {
   const { activeRole, user } = useSession();
   const manager = useIsRequestManager(request);
 
-  if (manager && request.status === 'CONTRACT_SIGNING' && contractTypeOf(request) !== 'OFFER') {
-    return <ContractActions request={request} />;
+  if (manager && request.status === 'CONTRACT_SIGNING') {
+    return (
+      <>
+        <ContractChangeAction request={request} />
+        {contractTypeOf(request) === 'OFFER' ? null : <ContractActions request={request} />}
+      </>
+    );
+  }
+  if (canCreateRequest(activeRole) && request.status === 'ACTIVATED' && !activeRemediation(request)) {
+    return <DefectClaimAction request={request} />;
   }
   if (activeRole === 'TECH_SPECIALIST' && request.status === 'TECH_CHECK') return <TechReturn request={request} />;
-  if (manager && request.status === 'ACTIVATED') return <ActActions request={request} />;
-  if (activeRole === 'ENGINEER' && request.status === 'IN_EXECUTION') {
+  // Пока замечания не устранены, акт не отправляют и заявку не закрывают (T17)
+  if (manager && request.status === 'ACTIVATED') {
+    return activeRemediation(request) ? null : <ActActions request={request} />;
+  }
+  if (activeRole === 'ENGINEER' && (request.status === 'IN_EXECUTION' || request.status === 'ACTIVATED')) {
     return <EngineerActions request={request} />;
   }
   // Этап согласования своей роли лежит в очереди — его можно взять прямо из карточки
@@ -79,12 +93,26 @@ export function WorkflowNotice({ request }: { request: RequestView }) {
       </Notice>
     );
   }
+  const remediation = request.status === 'ACTIVATED' ? activeRemediation(request) : undefined;
+  if (remediation && canCreateRequest(activeRole)) {
+    return (
+      <Notice tone="info" testId="request-card-workflow-notice">
+        {texts.exceptions.claimClientNotice}
+      </Notice>
+    );
+  }
   if (!manager) return null;
 
   let text: string | null = null;
-  if (request.status === 'CONTRACT_SIGNING') {
+  if (remediation) {
+    text = texts.exceptions.claimManagerNotice;
+  } else if (request.status === 'TECH_CHECK' && isRecheckFailed(request)) {
+    text = texts.exceptions.recheckFailedNotice;
+  } else if (request.status === 'CONTRACT_SIGNING') {
     if (contractTypeOf(request) === 'OFFER') text = t.waitingOffer;
     else if (request.contractSentAt) text = t.waitingSignature(dateAt(request.contractSentAt));
+  } else if (request.status === 'ACTIVATED' && needsNewAct(request)) {
+    text = texts.exceptions.resendActNotice;
   } else if (request.status === 'ACTIVATED' && request.actSentAt) {
     text = t.waitingAct(dateAt(request.actSentAt));
   }
@@ -93,6 +121,16 @@ export function WorkflowNotice({ request }: { request: RequestView }) {
     <Notice tone="waiting" testId="request-card-workflow-notice">
       {text}
     </Notice>
+  );
+}
+
+/** Повторная ТВ ответила «Нет»: заявка ждёт запроса на отмену (T15b, EC-22). */
+function isRecheckFailed(request: RequestView): boolean {
+  const rechecks = request.stages?.filter((s) => s.type === 'RECHECK_TECH') ?? [];
+  return (
+    request.techResult === 'NONE' &&
+    rechecks.length > 0 &&
+    !rechecks.some((s) => s.status === 'QUEUED' || s.status === 'IN_PROGRESS')
   );
 }
 
@@ -201,19 +239,28 @@ function ContractDialog({ request, onClose }: { request: RequestView; onClose: (
   );
 }
 
+const COMPLETE_TEXTS: Partial<Record<StageType, { label: string; toast: string }>> = {
+  CONSTRUCTION: { label: t.constructionDone, toast: t.constructionDoneToast },
+  INSTALLATION: { label: t.installationDone, toast: t.installationDoneToast },
+  REMEDIATION: { label: t.remediationDone, toast: t.remediationDoneToast },
+};
+
 function EngineerActions({ request }: { request: RequestView }) {
   const { user } = useSession();
   // Этап ищем в маршруте самой заявки: список «Моих задач» страничный, нужного этапа на странице может не быть
   const mine = request.stages?.find(
     (s) => s.status === 'IN_PROGRESS' && s.assigneeId === user?.id && ENGINEER_STAGES.has(s.type),
   );
-  if (mine?.type === 'CONSTRUCTION') {
-    return <CompleteStage request={request} stage={mine} label={t.constructionDone} toast={t.constructionDoneToast} />;
+  if (mine) {
+    const done = COMPLETE_TEXTS[mine.type];
+    return (
+      <>
+        {request.status === 'IN_EXECUTION' ? <ProblemAction request={request} stage={mine} /> : null}
+        {done ? <CompleteStage request={request} stage={mine} label={done.label} toast={done.toast} /> : null}
+        {mine.type === 'ACTIVATION' ? <ActivateService request={request} stage={mine} /> : null}
+      </>
+    );
   }
-  if (mine?.type === 'INSTALLATION') {
-    return <CompleteStage request={request} stage={mine} label={t.installationDone} toast={t.installationDoneToast} />;
-  }
-  if (mine?.type === 'ACTIVATION') return <ActivateService request={request} stage={mine} />;
 
   // После монтажа следующий этап лежит в очереди: взять его можно прямо из карточки
   const queued = request.stages?.find(
@@ -306,7 +353,8 @@ function ActivateService({ request, stage }: { request: RequestView; stage: Stag
 
 function ActActions({ request }: { request: RequestView }) {
   const notify = useNotify();
-  const actSent = Boolean(request.actSentAt);
+  // После устранения замечаний нужен новый акт: прежняя отметка срок приёмки уже не запускает
+  const actSent = Boolean(request.actSentAt) && !needsNewAct(request);
   const due = useAcceptanceDue(request, actSent);
   const [, rerender] = useReducer((tick: number) => tick + 1, 0);
 

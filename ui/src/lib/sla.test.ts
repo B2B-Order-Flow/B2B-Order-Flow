@@ -94,5 +94,9 @@ describe('форматы полей (api-contract.md §10)', () => {
     expect(normalizePercent('101')).toBeNull();
     expect(normalizeMoney('1 200 000')).toBe('1200000.00');
     expect(normalizeMoney('12,345')).toBeNull();
+    expect(normalizeMoney('007,5')).toBe('7.50');
+    expect(normalizeMoney('0')).toBe('0.00');
+    // Длинное число остаётся десятичной строкой, а не 1e+21
+    expect(normalizeMoney('1000000000000000000000')).toBe('1000000000000000000000.00');
   });
 });

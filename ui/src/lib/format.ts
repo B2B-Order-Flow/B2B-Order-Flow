@@ -37,6 +37,13 @@ export function formatMoney(value: string | number | undefined | null): string {
   return Number.isNaN(amount) ? EMPTY : `${moneyFormat.format(amount).replace(/\s/g, ' ')} ₽`;
 }
 
+const MAX_KOPECKS = BigInt('99999999999999');
+
+/** Сумма «123.45» больше, чем хранит ядро: `numeric(14,2)`, предел 999 999 999 999,99 ₽ (domain-model.md). */
+export function exceedsMoneyLimit(value: string): boolean {
+  return BigInt(value.replace('.', '')) > MAX_KOPECKS;
+}
+
 /** `100 Мбит/с`. */
 export function formatSpeed(mbps: number | undefined | null): string {
   return mbps === undefined || mbps === null ? EMPTY : `${mbps} Мбит/с`;

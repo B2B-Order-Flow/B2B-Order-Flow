@@ -1,12 +1,19 @@
 import { api, newIdempotencyKey } from './client';
 import type {
   AuditEntry,
+  CancellationCostsPayload,
+  CancellationReasonPayload,
+  CancellationRejectPayload,
+  CancellationRequestView,
   CommercialTermsPayload,
   OperatorUserView,
   CompanyDecisionRequest,
   CompanyStatus,
   CompanyView,
+  ConfirmCostsPayload,
+  ContractChangeRequestPayload,
   ContractConcludedPayload,
+  DefectClaimPayload,
   DictionaryView,
   LoginRequest,
   LoginResponse,
@@ -25,6 +32,7 @@ import type {
   RouteView,
   SlaView,
   StageDecisionPayload,
+  StageProblemPayload,
   Role,
   StageQueueQuery,
   StageType,
@@ -94,6 +102,12 @@ export const requestsApi = {
     api.post<RequestView>(`/requests/${requestId}/resubmit`, { body: { version } }),
   revisions: (requestId: string, query: PageQuery = {}) =>
     api.get<Page<RequestRevisionView>>(`/requests/${requestId}/revisions`, { query: { ...query } }),
+  /** T12: просьба клиента изменить условия до подписания — заявка уходит на доработку. */
+  contractChangeRequest: (requestId: string, body: ContractChangeRequestPayload) =>
+    api.post<RequestView>(`/requests/${requestId}/contract/change-request`, { body }),
+  /** T17: претензия клиента до приёмки. */
+  defectClaim: (requestId: string, body: DefectClaimPayload) =>
+    api.post<RequestView>(`/requests/${requestId}/defect-claim`, { body }),
   /** Таймеры этапов и контрольные сроки (оператору; клиенту SLA не отдаётся). */
   sla: (requestId: string) => api.get<SlaView>(`/requests/${requestId}/sla`),
   /** План маршрута с волнами и ещё не созданными этапами (неделя 3). */
@@ -114,15 +128,42 @@ export const stagesApi = {
     api.post<StageView>(`/stages/${stageId}/complete`, { body: { version } }),
   activate: (stageId: string, version: number) =>
     api.post<StageView>(`/stages/${stageId}/activate`, { body: { version } }),
+  /** T15: проблема на объекте. */
+  problem: (stageId: string, body: StageProblemPayload) => api.post<StageView>(`/stages/${stageId}/problem`, { body }),
   /** T09b: вернуть заявку менеджеру с проверки ТВ. */
   returnToRework: (stageId: string, body: StageReturnPayload) =>
     api.post<StageView>(`/stages/${stageId}/return`, { body }),
+};
+
+// Отмена заявки — неделя 3 (api-contract.md §6.6). Действия над запросом передают версию запроса, а не заявки.
+export const cancellationsApi = {
+  /** T19: односторонняя отмена. */
+  cancel: (requestId: string, body: CancellationReasonPayload) =>
+    api.post<RequestView>(`/requests/${requestId}/cancel`, { body }),
+  /** T20: запрос на отмену по соглашению. */
+  create: (requestId: string, body: CancellationReasonPayload, idempotencyKey: string) =>
+    api.post<CancellationRequestView>(`/requests/${requestId}/cancellation-requests`, { body, idempotencyKey }),
+  /** Новые сверху. */
+  list: (requestId: string) => api.get<Page<CancellationRequestView>>(`/requests/${requestId}/cancellation-requests`),
+  costs: (cancellationId: string, body: CancellationCostsPayload) =>
+    api.post<CancellationRequestView>(`/cancellation-requests/${cancellationId}/costs`, { body }),
+  confirmCosts: (cancellationId: string, body: ConfirmCostsPayload) =>
+    api.post<CancellationRequestView>(`/cancellation-requests/${cancellationId}/confirm-costs`, { body }),
+  approve: (cancellationId: string, version: number) =>
+    api.post<CancellationRequestView>(`/cancellation-requests/${cancellationId}/approve`, { body: { version } }),
+  accept: (cancellationId: string, version: number) =>
+    api.post<CancellationRequestView>(`/cancellation-requests/${cancellationId}/accept`, { body: { version } }),
+  reject: (cancellationId: string, body: CancellationRejectPayload) =>
+    api.post<CancellationRequestView>(`/cancellation-requests/${cancellationId}/reject`, { body }),
+  withdraw: (cancellationId: string, version: number) =>
+    api.post<CancellationRequestView>(`/cancellation-requests/${cancellationId}/withdraw`, { body: { version } }),
 };
 
 // Справочники (api-contract.md §6.11): причины отклонения сужаются по шагу.
 export const dictionariesApi = {
   rejectionReasons: (stageType: StageType) =>
     api.get<DictionaryView>('/dictionaries/rejection-reasons', { query: { stageType } }),
+  cancelReasons: () => api.get<DictionaryView>('/dictionaries/cancel-reasons'),
 };
 
 // Сотрудники оператора с ролью — для назначения менеджера и исполнителя (api-contract.md §6.1).
@@ -154,6 +195,8 @@ export const queryKeys = {
   usersByRole: (role: string) => ['users', role] as const,
   route: (requestId: string) => ['request', requestId, 'route'] as const,
   rejectionReasons: (stageType: string) => ['dictionaries', 'rejection-reasons', stageType] as const,
+  cancelReasons: ['dictionaries', 'cancel-reasons'] as const,
+  cancellations: (requestId: string) => ['request', requestId, 'cancellations'] as const,
   notificationsAll: ['notifications'] as const,
   notifications: (query: object) => ['notifications', query] as const,
 };

@@ -12,6 +12,7 @@ import type { RequestView, StageView, TechResult, TechResultPayload } from '../.
 import { FieldRow, SelectField, TextField } from '../../components/ui/FormField';
 import { OptionCards } from '../../components/ui/OptionCards';
 import { Panel, PanelTitle } from '../../components/ui/Panel';
+import { exceedsMoneyLimit } from '../../lib/format';
 import { texts } from '../../texts/ru';
 import { c } from '../../theme/tokens';
 import { useRejectionReasons } from './useRejectionReasons';
@@ -23,7 +24,9 @@ const t = texts.techResult;
 export function normalizeMoney(value: string): string | null {
   const normalized = value.replace(/\s/g, '').replace(',', '.');
   if (!/^\d+(\.\d{1,2})?$/.test(normalized)) return null;
-  return Number(normalized).toFixed(2);
+  // Без Number: длинное число превратилось бы в «1e+21»
+  const [rubles = '0', kopecks = ''] = normalized.split('.');
+  return `${rubles.replace(/^0+(?=\d)/, '')}.${kopecks.padEnd(2, '0')}`;
 }
 
 type Errors = Partial<Record<'result' | 'capex' | 'constructionDays' | 'reasonCode' | 'comment', string>>;
@@ -39,6 +42,8 @@ export function TechResultForm({ request, stage }: { request: RequestView; stage
   const [errors, setErrors] = useState<Errors>({});
   const [confirmNone, setConfirmNone] = useState(false);
   const reasons = useRejectionReasons(stage.type);
+  // Повторная ТВ (T15b): «Нет» заявку не отклоняет — её отменяют по соглашению сторон
+  const recheck = stage.type === 'RECHECK_TECH';
 
   const save = useRequestAction(
     request.id,
@@ -56,6 +61,7 @@ export function TechResultForm({ request, stage }: { request: RequestView; stage
       const money = normalizeMoney(capex);
       if (!capex.trim()) next.capex = texts.common.required;
       else if (!money) next.capex = t.capexInvalid;
+      else if (exceedsMoneyLimit(money)) next.capex = texts.common.moneyTooBig;
       else payload.capex = money;
       if (!days.trim()) next.constructionDays = texts.common.required;
       else if (!/^\d+$/.test(days.trim()) || Number(days) < 1) next.constructionDays = t.daysInvalid;
@@ -75,14 +81,14 @@ export function TechResultForm({ request, stage }: { request: RequestView; stage
     event.preventDefault();
     const payload = buildPayload();
     if (!payload) return;
-    // «Нет» отклоняет заявку — сначала подтверждение (EC-01)
+    // «Нет» отклоняет заявку (EC-01), а на повторной ТВ ведёт к отмене (EC-22) — сначала подтверждение
     if (payload.result === 'NONE') setConfirmNone(true);
     else save.mutate(payload);
   };
 
   return (
     <Panel component="form" noValidate onSubmit={onSubmit} gap={14} sx={{ flex: 1 }} data-testid="tech-result">
-      <PanelTitle>{t.title}</PanelTitle>
+      <PanelTitle>{recheck ? t.recheckTitle : t.title}</PanelTitle>
       <OptionCards<TechResult>
         name="techResult"
         label={t.title}
@@ -94,8 +100,12 @@ export function TechResultForm({ request, stage }: { request: RequestView; stage
         testId="tech-result-option"
         options={[
           { value: 'AVAILABLE', label: t.available, hint: t.availableHint },
-          { value: 'WITH_CONSTRUCTION', label: t.construction, hint: t.constructionHint },
-          { value: 'NONE', label: t.none, hint: t.noneHint },
+          {
+            value: 'WITH_CONSTRUCTION',
+            label: t.construction,
+            hint: recheck ? t.recheckConstructionHint : t.constructionHint,
+          },
+          { value: 'NONE', label: t.none, hint: recheck ? t.recheckNoneHint : t.noneHint },
         ]}
       />
       {errors.result ? (
@@ -164,7 +174,7 @@ export function TechResultForm({ request, stage }: { request: RequestView; stage
         <DialogTitle>{t.noneConfirmTitle}</DialogTitle>
         <DialogContent>
           <Typography variant="body1" sx={{ color: c('text-secondary') }}>
-            {t.noneConfirmText}
+            {recheck ? t.recheckNoneConfirmText : t.noneConfirmText}
           </Typography>
         </DialogContent>
         <DialogActions>
@@ -180,7 +190,7 @@ export function TechResultForm({ request, stage }: { request: RequestView; stage
             }}
             data-testid="action-tech-result-confirm"
           >
-            {t.noneConfirm}
+            {recheck ? t.recheckNoneConfirm : t.noneConfirm}
           </Button>
         </DialogActions>
       </Dialog>
