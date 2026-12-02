@@ -164,6 +164,66 @@ class ReworkRebuildIntegrationTest extends WeekThreeApiSupport {
     }
 
     @Test
+    void removingLegalApprovalReopensManagementDecision() {
+        Approvers approvers = createApprovers();
+        Flow flow = bootstrapWithManager("STRATEGIC");
+        ApiResponse terms = setCommercialTerms(flow, Map.of(
+                "tariffType", "STANDARD",
+                "contractType", "CLIENT_FORM",
+                "version", flow.requestVersion()));
+        assertStatus(terms, 200);
+        UUID techStageId = UUID.fromString((String) firstStage(terms).get("id"));
+        long techVersion = claimStage(techStageId, flow.techToken());
+        assertStatus(post("/internal/v1/stages/" + techStageId + "/tech-result",
+                flow.techToken(), Role.TECH_SPECIALIST,
+                Map.of("result", "AVAILABLE", "version", techVersion)), 200);
+
+        // Договор клиента у стратегической заявки: юридическое и управленческое.
+        ApiResponse inApproval = card(flow);
+        assertThat(inApproval.body().get("status")).isEqualTo("IN_APPROVAL");
+        Map<String, Object> legal = stageOf(inApproval, "LEGAL_APPROVAL");
+        assertStatus(approve(UUID.fromString((String) legal.get("id")),
+                approvers.lawyerToken(), Role.LAWYER, idVersion(legal)), 200);
+
+        ApiResponse withManagement = card(flow);
+        Map<String, Object> management = stageOf(withManagement, "MGMT_APPROVAL");
+        UUID managementId = UUID.fromString((String) management.get("id"));
+        assertStatus(approve(managementId, flow.b2bHeadToken(), Role.B2B_HEAD,
+                idVersion(management)), 200);
+        assertThat(card(flow).body().get("status")).isEqualTo("CONTRACT_SIGNING");
+
+        // Клиент просит изменить условия; оферта исключает юридическое согласование.
+        assertStatus(post("/internal/v1/requests/" + flow.requestId() + "/contract/change-request",
+                flow.managerToken(), Role.SALES_MANAGER,
+                Map.of("comment", "Переходим на оферту", "version", requestVersion(flow))), 200);
+        assertStatus(patch("/internal/v1/requests/" + flow.requestId() + "/data",
+                flow.managerToken(), Role.SALES_MANAGER,
+                Map.of("contractType", "OFFER", "version", requestVersion(flow))), 200);
+
+        ApiResponse resubmitted = post("/internal/v1/requests/" + flow.requestId() + "/resubmit",
+                flow.managerToken(), Role.SALES_MANAGER, Map.of("version", requestVersion(flow)));
+        assertStatus(resubmitted, 200);
+        // Управленческое остаётся обязательным; юридическое из маршрута ушло,
+        // поэтому его прежнее решение не должно удерживать управленческое.
+        assertThat(resubmitted.body().get("status")).isEqualTo("IN_APPROVAL");
+        assertThat(resubmitted.body().get("routeVersion")).isEqualTo(2);
+        assertThat(jdbc.queryForObject(
+                "select count(*) from approval_decision where stage_id = ? and superseded_at is not null",
+                Integer.class, managementId)).isEqualTo(1);
+
+        ApiResponse afterRebuild = card(flow);
+        assertThat(stagesOf(afterRebuild)).extracting(stage -> stage.get("type"))
+                .doesNotContain("LEGAL_APPROVAL");
+        Map<String, Object> newManagement = stageOf(afterRebuild, "MGMT_APPROVAL");
+        assertThat(newManagement.get("status")).isEqualTo("QUEUED");
+        assertThat(newManagement.get("id")).isNotEqualTo(managementId.toString());
+
+        assertStatus(approve(UUID.fromString((String) newManagement.get("id")),
+                flow.b2bHeadToken(), Role.B2B_HEAD, idVersion(newManagement)), 200);
+        assertThat(card(flow).body().get("status")).isEqualTo("CONTRACT_SIGNING");
+    }
+
+    @Test
     void rebuildKeepsApprovalsWithUnchangedScopeAndSupersedesChangedOnes() {
         Flow flow = bootstrapWithManager("STRATEGIC");
         Approvers approvers = createApprovers();

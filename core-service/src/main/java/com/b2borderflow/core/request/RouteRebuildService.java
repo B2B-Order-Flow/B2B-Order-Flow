@@ -117,7 +117,7 @@ public class RouteRebuildService {
                                 latest.getId()).orElse(null);
                 if (active != null && active.getDecision() == ApprovalDecisionValue.APPROVE) {
                     Map<String, Object> scope = approvalScope.snapshot(request, offer, type,
-                            profileDecisionIds(stages));
+                            profileDecisionIds(stages, newPlan));
                     if (approvalScope.hash(scope).equals(active.getScopeHash())) {
                         continue;
                     }
@@ -253,11 +253,20 @@ public class RouteRebuildService {
                 .anyMatch(stage -> OPEN_STATUSES.contains(stage.getStatus()));
     }
 
-    private List<UUID> profileDecisionIds(List<RequestStage> stages) {
+    /**
+     * Профильные решения, на которые опирается управленческое согласование.
+     * В новую область входят только виды согласований, которые требует новый
+     * маршрут: решение по исключённому профильному этапу не должно удерживать
+     * прежнее управленческое решение (routing-rules.md, 7.1).
+     */
+    private List<UUID> profileDecisionIds(List<RequestStage> stages, RoutePlan plan) {
         Map<RequestStageType, RequestStage> latest = latestByType(stages);
         List<UUID> ids = new ArrayList<>();
         for (RequestStageType type : List.of(RequestStageType.LEGAL_APPROVAL,
                 RequestStageType.FINANCE_APPROVAL, RequestStageType.PROCUREMENT_APPROVAL)) {
+            if (!plan.requires(approvalType(type))) {
+                continue;
+            }
             RequestStage stage = latest.get(type);
             if (stage == null) {
                 continue;
