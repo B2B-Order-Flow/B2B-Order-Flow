@@ -340,6 +340,10 @@ class CoreApiContractTest {
         assertTrue(description.contains("сбрасывает подтверждение"),
                 "Повторный /costs должен сбрасывать подтверждение финансового контролёра");
         assertTrue(description.contains("OPEN"), "Повторный вызов ограничен открытым запросом");
+        assertTrue(description.contains("numeric(14,2)"),
+                "Контракт фиксирует проверку суммы позиций и предела numeric(14,2)");
+        assertTrue(description.contains("суммой позиций"),
+                "Итог затрат должен сверяться с расшифровкой");
     }
 
     @Test
