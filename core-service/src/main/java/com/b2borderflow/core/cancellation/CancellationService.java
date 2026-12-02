@@ -62,6 +62,8 @@ import org.springframework.transaction.annotation.Transactional;
 public class CancellationService {
 
     private static final Pattern MONEY = Pattern.compile("^[0-9]+\\.[0-9]{2}$");
+    /** Верхняя граница {@code numeric(14,2)}: 12 цифр целой части и 2 знака. */
+    private static final BigDecimal MAX_MONEY = new BigDecimal("999999999999.99");
     private static final Set<RequestStageStatus> OPEN_STAGE_STATUSES = EnumSet.of(
             RequestStageStatus.QUEUED,
             RequestStageStatus.IN_PROGRESS,
@@ -113,6 +115,12 @@ public class CancellationService {
     @Transactional
     public RequestView cancelUnilateral(UUID requestId, CancellationReasonPayload payload) {
         CurrentUser actor = currentUserProvider.current();
+        Role role = actor.effectiveActiveRole();
+        if (role.isClientRole()) {
+            // EC-08: у клиента отменяет владелец или инициатор заявки; одной
+            // административной роли компании для этого недостаточно.
+            actor.requireAnyRole(Role.CLIENT_OWNER, Role.CLIENT_REQUESTER);
+        }
         Request request = loadRequest(requestId);
         accessPolicy.assertCanView(request, actor);
         requireVersion(request, payload.getVersion());
@@ -120,14 +128,18 @@ public class CancellationService {
         if (request.getStatus().isTerminal()) {
             throw ApiException.illegalTransition("Заявка уже завершена");
         }
+        if (request.getStatus() == RequestStatus.DRAFT) {
+            // Черновик не отправлялся оператору: его удаляют, а не отменяют.
+            throw ApiException.illegalTransition("Черновик нельзя отменить: удалите его");
+        }
         if (cancellationRepository.existsByRequestIdAndStatus(requestId, CancellationStatus.OPEN)) {
             throw new ApiException(ErrorCode.CANCEL_REQUEST_EXISTS,
                     "Уже есть открытый запрос на отмену");
         }
 
-        CancellationInitiator initiator = initiator(actor);
         short level = request.getCommitmentLevel();
-        checkUnilateralAllowed(request, actor, initiator, level);
+        CancellationInitiator initiator = unilateralInitiator(actor, request, level);
+        checkUnilateralAllowed(request, actor, level);
         String reasonCode = requireReason(payload.getReasonCode(), payload.getComment(), initiator);
 
         OffsetDateTime now = OffsetDateTime.now(clock);
@@ -151,6 +163,7 @@ public class CancellationService {
         Map<String, Object> details = new HashMap<>();
         details.put("transition", "T19");
         details.put("initiator", initiator.name());
+        details.put("actorRole", actor.effectiveActiveRole().name());
         details.put("level", level);
         details.put("reasonCode", reasonCode);
         details.put("cancellationId", cancellation.getId().toString());
@@ -172,6 +185,10 @@ public class CancellationService {
     public CancellationRequestView createAgreement(UUID requestId, CancellationReasonPayload payload,
                                                    UUID idempotencyKey) {
         CurrentUser actor = currentUserProvider.current();
+        Role actorRole = actor.effectiveActiveRole();
+        if (actorRole.isClientRole()) {
+            actor.requireAnyRole(Role.CLIENT_OWNER, Role.CLIENT_REQUESTER);
+        }
         Request request = loadRequest(requestId);
         accessPolicy.assertCanView(request, actor);
 
@@ -289,16 +306,30 @@ public class CancellationService {
                     List.of(new Violation("amount", "REQUIRED", "Сумма и позиции обязательны")));
         }
         BigDecimal amount = money(payload.getAmount(), "amount");
+        BigDecimal positionsTotal = BigDecimal.ZERO;
         List<Map<String, Object>> breakdown = new ArrayList<>();
-        for (CancellationCostItem item : payload.getBreakdown()) {
+        for (int index = 0; index < payload.getBreakdown().size(); index++) {
+            CancellationCostItem item = payload.getBreakdown().get(index);
+            String field = "breakdown[" + index + "].amount";
             if (item.getDescription() == null || item.getDescription().isBlank()) {
                 throw ApiException.validation("Опишите позицию затрат",
-                        List.of(new Violation("breakdown", "INVALID", "Описание обязательно")));
+                        List.of(new Violation("breakdown[" + index + "].description",
+                                "INVALID", "Описание обязательно")));
             }
+            BigDecimal positionAmount = money(item.getAmount(), field);
+            positionsTotal = positionsTotal.add(positionAmount);
             Map<String, Object> line = new LinkedHashMap<>();
             line.put("description", item.getDescription().trim());
-            line.put("amount", money(item.getAmount(), "breakdown").toPlainString());
+            line.put("amount", positionAmount.toPlainString());
             breakdown.add(line);
+        }
+        if (positionsTotal.compareTo(amount) != 0) {
+            // Итог и позиции приходят раздельно: ядро не должно сохранять
+            // несогласованные данные, иначе компенсация не сойдётся с расшифровкой.
+            throw ApiException.validation("Итог затрат не равен сумме позиций",
+                    List.of(new Violation("amount", "INVALID",
+                            "Итог " + amount.toPlainString() + " не равен сумме позиций "
+                                    + positionsTotal.toPlainString())));
         }
         cancellation.setCostAmount(amount);
         cancellation.setCostBreakdown(breakdown);
@@ -376,18 +407,12 @@ public class CancellationService {
         }
 
         OffsetDateTime now = OffsetDateTime.now(clock);
-        boolean objective = "CONNECTION_IMPOSSIBLE".equals(cancellation.getReasonCode());
-        boolean unilateralReady = cancellation.getMethod() == CancellationMethod.UNILATERAL;
-        boolean alreadyApproved = cancellation.getApprovedBy() != null;
 
-        if (unilateralReady || alreadyApproved) {
-            if (!objective) {
-                throw ApiException.illegalTransition(
-                        "Условия уже утверждены; решение принимает клиент");
-            }
-            // T21b: второе подтверждение с актуальной версией — окончательная
-            // односторонняя отмена без компенсации. Первое подтверждение только
-            // выставляет условия готовыми и оставляет заявку в CANCEL_REQUESTED.
+        if (unilateralAvailable(cancellation)) {
+            // T21b: только после отказа клиента от утверждённых условий или
+            // истечения CANCEL_RESPONSE (docs/system/status-model.md, 6.2).
+            // Первое подтверждение лишь выставляет условия готовыми и оставляет
+            // заявку в CANCEL_REQUESTED; повторный approve до этого недопустим.
             cancellation.setMethod(CancellationMethod.UNILATERAL);
             cancellation.setApprovedBy(actor.id());
             cancellation.setStatus(CancellationStatus.ACCEPTED);
@@ -401,6 +426,12 @@ public class CancellationService {
             notificationService.notifyAuthorAndManager(request, NotificationEvent.CANCEL_RESOLVED,
                     Map.of("outcome", "CANCELLED", "transition", "T21b"));
             return toView(cancellation, request, actor);
+        }
+
+        if (cancellation.getApprovedBy() != null) {
+            throw ApiException.illegalTransition(
+                    "Условия уже утверждены; односторонняя отмена станет доступна "
+                            + "после отказа клиента или истечения срока ответа");
         }
 
         cancellation.setApprovedBy(actor.id());
@@ -468,6 +499,11 @@ public class CancellationService {
         }
         Role role = actor.effectiveActiveRole();
         boolean client = role.isClientRole();
+        if (client) {
+            // Условия отклоняет владелец или инициатор заявки, но не один
+            // администратор компании (EC-08/EC-20).
+            actor.requireAnyRole(Role.CLIENT_OWNER, Role.CLIENT_REQUESTER);
+        }
         boolean head = role == Role.B2B_HEAD;
         if (!client && !head) {
             throw ApiException.accessDenied("Отклонить запрос может клиент или руководитель B2B");
@@ -533,6 +569,7 @@ public class CancellationService {
             if (!role.isClientRole()) {
                 throw ApiException.accessDenied("Отозвать запрос клиента может только клиент");
             }
+            actor.requireAnyRole(Role.CLIENT_OWNER, Role.CLIENT_REQUESTER);
         } else {
             requireOwnerManager(request, actor);
         }
@@ -638,28 +675,43 @@ public class CancellationService {
 
     // --- внутренняя логика ---
 
-    private void checkUnilateralAllowed(Request request, CurrentUser actor,
-                                        CancellationInitiator initiator, short level) {
-        if (initiator == CancellationInitiator.CLIENT) {
+    private void checkUnilateralAllowed(Request request, CurrentUser actor, short level) {
+        Role role = actor.effectiveActiveRole();
+        if (role.isClientRole()) {
             if (level <= 1) {
                 return;
             }
             throw new ApiException(ErrorCode.CANCEL_METHOD_NOT_ALLOWED,
                     "После начала работ отмена возможна только по соглашению сторон");
         }
-        Role role = actor.effectiveActiveRole();
         boolean manager = role == Role.SALES_MANAGER && actor.id().equals(request.getManagerId());
         boolean coordinator = role == Role.COORDINATOR;
         if (coordinator && level == 0) {
             return;
         }
-        if (manager && level == 0) {
-            // Менеджер отменяет по просьбе клиента только до заключения договора.
-            // На уровнях 1–2 действует T20: запрос на отмену по соглашению (status-model.md, 6.3).
+        if (manager && level <= 1) {
+            // EC-08: на уровнях 0–1 менеджер отменяет заявку по просьбе клиента.
+            // На уровне 2 действует T20 — запрос на отмену по соглашению
+            // (docs/system/status-model.md, 6.3).
             return;
         }
         throw new ApiException(ErrorCode.CANCEL_METHOD_NOT_ALLOWED,
                 "Способ отмены не соответствует уровню обязательств");
+    }
+
+    /**
+     * Сторона, от имени которой сохраняется отмена. Менеджер на уровнях 0–1
+     * действует по просьбе клиента: берётся клиентская причина, а автором
+     * действия в аудите остаётся менеджер (EC-08).
+     */
+    private CancellationInitiator unilateralInitiator(CurrentUser actor, Request request, short level) {
+        Role role = actor.effectiveActiveRole();
+        boolean managerForClient = role == Role.SALES_MANAGER
+                && actor.id().equals(request.getManagerId())
+                && level <= 1;
+        return role.isClientRole() || managerForClient
+                ? CancellationInitiator.CLIENT
+                : CancellationInitiator.OPERATOR;
     }
 
     private void checkAgreementAllowed(Request request, CurrentUser actor,
@@ -803,8 +855,7 @@ public class CancellationService {
                 .requestStatus(ApiEnums.requestStatus(request.getStatus()))
                 .initiator(com.b2borderflow.core.api.model.CancellationInitiator.fromValue(
                         cancellation.getInitiator().name()))
-                .method(com.b2borderflow.core.api.model.CancellationMethod.fromValue(
-                        cancellation.getMethod().name()))
+                .method(publicMethod(cancellation))
                 .levelAtRequest((int) cancellation.getLevelAtRequest())
                 .status(com.b2borderflow.core.api.model.CancellationStatus.fromValue(
                         cancellation.getStatus().name()))
@@ -818,14 +869,30 @@ public class CancellationService {
                 .requestedAt(cancellation.getRequestedAt())
                 .resolvedAt(cancellation.getResolvedAt())
                 .termsReady(termsReady(cancellation))
+                .unilateralAvailable(unilateralAvailable(cancellation))
                 .version(cancellation.getVersion());
         if (!clientView) {
             view.costFixedBy(cancellation.getCostFixedBy())
                     .costConfirmedBy(cancellation.getCostConfirmedBy())
-                    .approvedBy(cancellation.getApprovedBy())
-                    .unilateralAvailable(unilateralAvailable(cancellation));
+                    .approvedBy(cancellation.getApprovedBy());
         }
         return view;
+    }
+
+    /**
+     * Способ отмены, который видит API. Внутри {@code method = UNILATERAL} —
+     * технический признак готовности T21b после отказа клиента или истечения
+     * срока; односторонним способ показывается только у принятой отмены,
+     * то есть после решения руководителя B2B.
+     */
+    private static com.b2borderflow.core.api.model.CancellationMethod publicMethod(
+            CancellationRequest cancellation) {
+        if (cancellation.getStatus() != CancellationStatus.ACCEPTED
+                && cancellation.getMethod() == CancellationMethod.UNILATERAL) {
+            return com.b2borderflow.core.api.model.CancellationMethod.AGREEMENT;
+        }
+        return com.b2borderflow.core.api.model.CancellationMethod.fromValue(
+                cancellation.getMethod().name());
     }
 
     private static boolean termsReady(CancellationRequest cancellation) {
@@ -894,7 +961,14 @@ public class CancellationService {
             throw ApiException.validation("Сумма должна быть деньгами с двумя знаками",
                     List.of(new Violation(field, "INVALID", "Формат: 45000.00")));
         }
-        return new BigDecimal(raw);
+        BigDecimal value = new BigDecimal(raw);
+        if (value.compareTo(MAX_MONEY) > 0) {
+            // numeric(14,2): 12 цифр целой части и 2 знака после точки.
+            throw ApiException.validation("Сумма превышает допустимый предел",
+                    List.of(new Violation(field, "INVALID",
+                            "Максимум " + MAX_MONEY.toPlainString())));
+        }
+        return value;
     }
 
     private static String normalize(String value) {

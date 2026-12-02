@@ -367,6 +367,18 @@ class CoreApiContractTest {
     }
 
     @Test
+    void cancellationViewExposesUnilateralAvailabilityToAllParties() {
+        Map<String, Object> property = asMap(properties("CancellationRequestView")
+                .get("unilateralAvailable"), "CancellationRequestView.unilateralAvailable");
+        assertEquals("boolean", property.get("type"));
+        String description = String.valueOf(property.get("description"));
+        assertTrue(description.contains("всем сторонам"),
+                "Готовность T21b видна клиенту и оператору, а не только ролям оператора");
+        assertTrue(description.contains("UNILATERAL"),
+                "Описание фиксирует, что method становится UNILATERAL после решения");
+    }
+
+    @Test
     void updateRequestDataSupportsMergeSemantics() {
         String description = String.valueOf(schema("UpdateRequestDataPayload").get("description"));
         assertTrue(description.contains("поле пропущено"), "Должно быть описано сохранение пропущенного поля");
