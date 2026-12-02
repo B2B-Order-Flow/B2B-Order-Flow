@@ -106,6 +106,20 @@ class RecheckDefectContractIntegrationTest extends WeekThreeApiSupport {
                         + "order by created_at desc limit 1",
                 String.class, flow.requestId())).isEqualTo("TECH_NO_NETWORK");
 
+        // T15b «нет» — не первичное отклонение T05: уведомление о статусе
+        // содержит результат и переход, а TECH_RESULT_NONE не отправляется.
+        assertThat(notificationTypes(flow.requestId())).doesNotContain("TECH_RESULT_NONE");
+        assertThat(jdbc.queryForObject(
+                "select payload->>'transition' from notification where request_id = ? "
+                        + "and event_type = 'STATUS_CHANGED' "
+                        + "and payload->>'transition' = 'T15b' order by created_at desc limit 1",
+                String.class, flow.requestId())).isEqualTo("T15b");
+        assertThat(jdbc.queryForObject(
+                "select payload->>'result' from notification where request_id = ? "
+                        + "and event_type = 'STATUS_CHANGED' "
+                        + "and payload->>'transition' = 'T15b' order by created_at desc limit 1",
+                String.class, flow.requestId())).isEqualTo("NONE");
+
         ApiResponse cancellation = post("/internal/v1/requests/" + flow.requestId()
                         + "/cancellation-requests",
                 flow.managerToken(), Role.SALES_MANAGER,

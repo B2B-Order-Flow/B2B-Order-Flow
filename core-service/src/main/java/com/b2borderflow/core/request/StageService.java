@@ -328,8 +328,13 @@ public class StageService {
             finishStage(stage, RequestStageStatus.DONE, now);
             auditRecheck(actor, request, stage, "T15b", result, false, null,
                     reasonCode, payload.getComment());
-            notificationService.notifyAuthorAndManager(request, NotificationEvent.TECH_RESULT_NONE,
-                    Map.of("reasonCode", reasonCode, "status", RequestStatus.TECH_CHECK.name()));
+            // T15b «нет» — не первичное отклонение T05: заявка остаётся в
+            // TECH_CHECK, поэтому уходит общее STATUS_CHANGED с деталями перехода.
+            notificationService.notifyAuthorAndManager(request, NotificationEvent.STATUS_CHANGED,
+                    Map.of("transition", "T15b",
+                            "result", result.name(),
+                            "reasonCode", reasonCode,
+                            "status", RequestStatus.TECH_CHECK.name()));
             return stageViewMapper.toView(stage, request.getNumber(), false);
         }
 
