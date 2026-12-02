@@ -102,6 +102,68 @@ class ReworkRebuildIntegrationTest extends WeekThreeApiSupport {
     }
 
     @Test
+    void addingLegalApprovalReopensManagementDecision() {
+        Approvers approvers = createApprovers();
+        Flow flow = bootstrapWithManager("STRATEGIC");
+        ApiResponse terms = setCommercialTerms(flow, Map.of(
+                "tariffType", "STANDARD",
+                "contractType", "OFFER",
+                "version", flow.requestVersion()));
+        assertStatus(terms, 200);
+        UUID techStageId = UUID.fromString((String) firstStage(terms).get("id"));
+        long techVersion = claimStage(techStageId, flow.techToken());
+        assertStatus(post("/internal/v1/stages/" + techStageId + "/tech-result",
+                flow.techToken(), Role.TECH_SPECIALIST,
+                Map.of("result", "AVAILABLE", "version", techVersion)), 200);
+
+        // Договор-оферта: у стратегической заявки есть только управленческое.
+        ApiResponse beforeRework = card(flow);
+        assertThat(beforeRework.body().get("status")).isEqualTo("IN_APPROVAL");
+        Map<String, Object> management = stageOf(beforeRework, "MGMT_APPROVAL");
+        UUID managementId = UUID.fromString((String) management.get("id"));
+        assertStatus(approve(managementId, flow.b2bHeadToken(), Role.B2B_HEAD,
+                idVersion(management)), 200);
+        assertThat(card(flow).body().get("status")).isEqualTo("CONTRACT_SIGNING");
+
+        // Клиент просит изменить условия; договор клиента добавляет юридическое.
+        assertStatus(post("/internal/v1/requests/" + flow.requestId() + "/contract/change-request",
+                flow.managerToken(), Role.SALES_MANAGER,
+                Map.of("comment", "Нужен договор по форме клиента", "version", requestVersion(flow))), 200);
+        assertStatus(patch("/internal/v1/requests/" + flow.requestId() + "/data",
+                flow.managerToken(), Role.SALES_MANAGER,
+                Map.of("contractType", "CLIENT_FORM", "version", requestVersion(flow))), 200);
+
+        ApiResponse resubmitted = post("/internal/v1/requests/" + flow.requestId() + "/resubmit",
+                flow.managerToken(), Role.SALES_MANAGER, Map.of("version", requestVersion(flow)));
+        assertStatus(resubmitted, 200);
+        assertThat(resubmitted.body().get("status")).isEqualTo("IN_APPROVAL");
+        assertThat(resubmitted.body().get("routeVersion")).isEqualTo(2);
+
+        // Новое профильное согласование пересматривает управленческое решение:
+        // старое решение устарело, новый управленческий этап ждёт юриста.
+        assertThat(jdbc.queryForObject(
+                "select count(*) from approval_decision where stage_id = ? and superseded_at is not null",
+                Integer.class, managementId)).isEqualTo(1);
+        ApiResponse afterRebuild = card(flow);
+        assertThat(stageOf(afterRebuild, "LEGAL_APPROVAL").get("status")).isEqualTo("QUEUED");
+        assertThat(stagesOf(afterRebuild)).extracting(stage -> stage.get("type"))
+                .doesNotContain("MGMT_APPROVAL");
+
+        Map<String, Object> legal = stageOf(afterRebuild, "LEGAL_APPROVAL");
+        assertStatus(approve(UUID.fromString((String) legal.get("id")),
+                approvers.lawyerToken(), Role.LAWYER, idVersion(legal)), 200);
+
+        ApiResponse withManagement = card(flow);
+        assertThat(withManagement.body().get("status")).isEqualTo("IN_APPROVAL");
+        Map<String, Object> newManagement = stageOf(withManagement, "MGMT_APPROVAL");
+        assertThat(newManagement.get("status")).isEqualTo("QUEUED");
+        assertThat(newManagement.get("id")).isNotEqualTo(managementId.toString());
+        assertStatus(approve(UUID.fromString((String) newManagement.get("id")),
+                flow.b2bHeadToken(), Role.B2B_HEAD, idVersion(newManagement)), 200);
+        assertThat(card(flow).body().get("status")).isEqualTo("CONTRACT_SIGNING");
+    }
+
+    @Test
     void rebuildKeepsApprovalsWithUnchangedScopeAndSupersedesChangedOnes() {
         Flow flow = bootstrapWithManager("STRATEGIC");
         Approvers approvers = createApprovers();

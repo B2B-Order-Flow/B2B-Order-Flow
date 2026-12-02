@@ -132,6 +132,16 @@ public class RouteRebuildService {
             }
         }
 
+        // Управленческое согласование опирается на набор профильных решений
+        // (routing-rules.md, 7.1). Если пересборка добавляет или пересматривает
+        // профильное согласование, прежнее управленческое решение принято по
+        // старому набору и должно быть пересмотрено, даже когда его scope_hash
+        // ещё совпадает: решения по новому профильному этапу пока нет.
+        if (approvalPhase && needNew.stream()
+                .anyMatch(type -> type != RequestStageType.MGMT_APPROVAL && type.isApproval())) {
+            reopenManagement(latestByType, needNew, now);
+        }
+
         for (RequestStage stage : latestByType.values()) {
             if (!approvalPhase) {
                 moveToVersion(stage, newVersion, now);
@@ -180,6 +190,26 @@ public class RouteRebuildService {
                 .filter(stage -> OPEN_STATUSES.contains(stage.getStatus()))
                 .count();
         return new RebuildResult(oldVersion, newVersion, approvalsRequired, openApprovals, newPlan);
+    }
+
+    private void reopenManagement(Map<RequestStageType, RequestStage> latestByType,
+                                  Set<RequestStageType> needNew, OffsetDateTime now) {
+        RequestStage management = latestByType.get(RequestStageType.MGMT_APPROVAL);
+        if (management == null || needNew.contains(RequestStageType.MGMT_APPROVAL)) {
+            return;
+        }
+        if (!OPEN_STATUSES.contains(management.getStatus())
+                && management.getStatus() != RequestStageStatus.DONE) {
+            return;
+        }
+        decisionRepository.findFirstByStageIdAndSupersededAtIsNullOrderByDecidedAtDesc(
+                        management.getId())
+                .filter(decision -> decision.getDecision() == ApprovalDecisionValue.APPROVE)
+                .ifPresent(decision -> {
+                    decision.setSupersededAt(now);
+                    decisionRepository.saveAndFlush(decision);
+                });
+        needNew.add(RequestStageType.MGMT_APPROVAL);
     }
 
     private void moveToVersion(RequestStage stage, int newVersion, OffsetDateTime now) {
