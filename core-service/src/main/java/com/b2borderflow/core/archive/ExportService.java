@@ -208,7 +208,8 @@ public class ExportService {
         OffsetDateTime now = OffsetDateTime.now(clock);
         if (job.getStatus() == ExportStatus.READY
                 && job.getExpiresAt() != null && !job.getExpiresAt().isAfter(now)) {
-            expire(job);
+            // Файл удаляет фоновое задание: в этой транзакции исключение откатило бы
+            // отметку EXPIRED, но не вернуло бы уже удалённый файл.
             throw ApiException.notFound("Срок хранения файла истёк");
         }
         if (job.getStatus() != ExportStatus.READY || job.getDownloadedAt() != null
