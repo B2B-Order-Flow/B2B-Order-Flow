@@ -33,6 +33,7 @@ public final class NotificationEvent {
     public static final String ACCEPTANCE_REMINDER = "ACCEPTANCE_REMINDER";
     public static final String COMPANY_CONFIRMED = "COMPANY_CONFIRMED";
     public static final String COMPANY_REJECTED = "COMPANY_REJECTED";
+    public static final String EXPORT_READY = "EXPORT_READY";
 
     private NotificationEvent() {
     }

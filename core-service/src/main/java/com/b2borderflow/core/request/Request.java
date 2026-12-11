@@ -164,6 +164,10 @@ public class Request extends AuditableEntity {
     @Column(name = "deleted_at")
     private OffsetDateTime deletedAt;
 
+    /** Вычисляемая БД длительность прохождения: closed_at - submitted_at. */
+    @Column(name = "duration_seconds", insertable = false, updatable = false)
+    private Long durationSeconds;
+
     public UUID getId() {
         return id;
     }
@@ -502,5 +506,9 @@ public class Request extends AuditableEntity {
 
     public boolean isDeleted() {
         return deletedAt != null;
+    }
+
+    public Long getDurationSeconds() {
+        return durationSeconds;
     }
 }

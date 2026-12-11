@@ -1,0 +1,282 @@
+package com.b2borderflow.core.request;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.b2borderflow.core.archive.ExportProcessor;
+import com.b2borderflow.core.company.Company;
+import com.b2borderflow.core.company.CompanyStatus;
+import com.b2borderflow.core.domain.Role;
+import com.b2borderflow.core.support.WeekThreeApiSupport;
+import com.b2borderflow.core.user.AppUser;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.text.PDFTextStripper;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+
+/**
+ * П2 недели 3: архив, экспорт CSV/PDF и новая заявка на основе отклонённой
+ * (docs/plan-week3.md, задачи 9–10; archive-export.md, 4–6).
+ */
+class ArchiveExportIntegrationTest extends WeekThreeApiSupport {
+
+    @Autowired
+    private ExportProcessor exportProcessor;
+
+    @Test
+    void createsNewDraftFromRejectedRequestWithParentLink() {
+        Flow flow = bootstrapWithManager("SMB");
+        UUID techStage = techCheckStage(flow);
+        long techVersion = claimStage(techStage, flow.techToken());
+        assertStatus(post("/internal/v1/stages/" + techStage + "/tech-result",
+                flow.techToken(), Role.TECH_SPECIALIST,
+                Map.of("result", "NONE", "reasonCode", "OTHER",
+                        "comment", "Нет технической возможности", "version", techVersion)), 200);
+
+        ApiResponse source = get("/internal/v1/requests/" + flow.requestId(),
+                flow.clientToken(), Role.CLIENT_OWNER);
+        assertThat(source.body().get("status")).isEqualTo("REJECTED");
+        long sourceVersion = number(source.body().get("version"));
+
+        ApiResponse created = post("/internal/v1/requests/" + flow.requestId() + "/from-rejected",
+                flow.clientToken(), Role.CLIENT_OWNER, Map.of("version", sourceVersion));
+        assertStatus(created, 201);
+        assertThat(created.body().get("status")).isEqualTo("DRAFT");
+        assertThat(created.body().get("parentRequestId")).isEqualTo(flow.requestId().toString());
+        assertThat(created.body().get("address")).isEqualTo(source.body().get("address"));
+        assertThat(created.body().get("contactName")).isEqualTo(source.body().get("contactName"));
+        assertThat(created.body().get("selectedOfferId")).isNotNull();
+        UUID newRequestId = UUID.fromString((String) created.body().get("id"));
+        assertThat(jdbc.queryForObject("select parent_request_id from request where id = ?",
+                UUID.class, newRequestId)).isEqualTo(flow.requestId());
+        assertThat(jdbc.queryForObject("select status from request where id = ?",
+                String.class, newRequestId)).isEqualTo("DRAFT");
+        assertThat(jdbc.queryForList("select action from audit_log where request_id = ? "
+                        + "and action = 'REQUEST_FROM_REJECTED_CREATED'", String.class, newRequestId))
+                .isNotEmpty();
+
+        // Неотклонённая заявка — 409, чужая компания — 404.
+        ApiResponse draft = post("/internal/v1/requests/" + newRequestId + "/from-rejected",
+                flow.clientToken(), Role.CLIENT_OWNER,
+                Map.of("version", number(created.body().get("version"))));
+        assertStatus(draft, 409);
+        assertThat(draft.body().get("code")).isEqualTo("ILLEGAL_TRANSITION");
+
+        AppUser other = createUser("other.owner", "Другой владелец");
+        createCompany("ООО Другая", "7725012342", CompanyStatus.ACTIVE, other);
+        ApiResponse foreign = post("/internal/v1/requests/" + flow.requestId() + "/from-rejected",
+                login("other.owner"), Role.CLIENT_OWNER, Map.of("version", sourceVersion));
+        assertStatus(foreign, 404);
+    }
+
+    @Test
+    void archiveSearchesClosedRequestsAndKeepsCompanyScope() {
+        Flow flow = bootstrapWithManager("LARGE");
+        UUID companyId = jdbc.queryForObject("select company_id from request where id = ?",
+                UUID.class, flow.requestId());
+        UUID clientId = jdbc.queryForObject("select created_by from request where id = ?",
+                UUID.class, flow.requestId());
+        UUID ownClosed = insertClosedRequest(companyId, "REQ-2026-900101", clientId,
+                "LARGE", "2026-11-15");
+
+        AppUser other = createUser("other.owner", "Другой владелец");
+        Company otherCompany = createCompany("ООО Другая", "7725012342",
+                CompanyStatus.ACTIVE, other);
+        UUID foreignClosed = insertClosedRequest(otherCompany.getId(), "REQ-2026-900102",
+                other.getId(), "SMB", "2026-11-20");
+
+        ApiResponse clientArchive = get("/internal/v1/archive/requests?size=100",
+                flow.clientToken(), Role.CLIENT_OWNER);
+        assertStatus(clientArchive, 200);
+        assertThat(numbers(content(clientArchive)))
+                .contains("REQ-2026-900101")
+                .doesNotContain("REQ-2026-900102");
+
+        ApiResponse filtered = get("/internal/v1/archive/requests?status=CLOSED"
+                        + "&closedFrom=2026-11-01&closedTo=2026-11-30&segment=LARGE"
+                        + "&size=100&sort=duration,desc",
+                flow.coordinatorToken(), Role.COORDINATOR);
+        assertStatus(filtered, 200);
+        assertThat(numbers(content(filtered)))
+                .containsExactly("REQ-2026-900101");
+
+        ApiResponse badSegment = get("/internal/v1/archive/requests?segment=HUGE",
+                flow.coordinatorToken(), Role.COORDINATOR);
+        assertStatus(badSegment, 422);
+        assertThat(badSegment.body().get("code")).isEqualTo("VALIDATION_FAILED");
+
+        ApiResponse admin = get("/internal/v1/archive/requests",
+                flow.coordinatorToken(), Role.ADMIN);
+        assertStatus(admin, 403);
+
+        assertThat(jdbc.queryForObject("select id from request where id = ?",
+                UUID.class, ownClosed)).isEqualTo(ownClosed);
+        assertThat(jdbc.queryForObject("select id from request where id = ?",
+                UUID.class, foreignClosed)).isEqualTo(foreignClosed);
+    }
+
+    @Test
+    void csvExportRespectsAccessLimitsAndOneTimeLink() {
+        Flow flow = bootstrapWithManager("LARGE");
+        UUID companyId = jdbc.queryForObject("select company_id from request where id = ?",
+                UUID.class, flow.requestId());
+        UUID clientId = jdbc.queryForObject("select created_by from request where id = ?",
+                UUID.class, flow.requestId());
+        insertClosedRequest(companyId, "REQ-2026-900201", clientId, "LARGE", "2026-11-15");
+
+        AppUser other = createUser("other.owner", "Другой владелец");
+        Company otherCompany = createCompany("ООО Другая", "7725012342",
+                CompanyStatus.ACTIVE, other);
+        insertClosedRequest(otherCompany.getId(), "REQ-2026-900202", other.getId(),
+                "SMB", "2026-11-20");
+
+        ApiResponse created = post("/internal/v1/exports/requests",
+                flow.clientToken(), Role.CLIENT_OWNER,
+                Map.of("format", "CSV", "filters", Map.of("status", List.of("CLOSED"))));
+        assertStatus(created, 202);
+        assertThat(created.body().get("status")).isEqualTo("QUEUED");
+        UUID exportId = UUID.fromString((String) created.body().get("id"));
+
+        ApiResponse concurrent = post("/internal/v1/exports/requests",
+                flow.clientToken(), Role.CLIENT_OWNER,
+                Map.of("format", "CSV", "filters", Map.of()));
+        assertStatus(concurrent, 429);
+        assertThat(concurrent.body().get("code")).isEqualTo("EXPORT_IN_PROGRESS");
+
+        exportProcessor.processQueued();
+
+        ApiResponse ready = get("/internal/v1/exports/" + exportId,
+                flow.clientToken(), Role.CLIENT_OWNER);
+        assertStatus(ready, 200);
+        assertThat(ready.body().get("status")).isEqualTo("READY");
+        assertThat(number(ready.body().get("rowCount"))).isEqualTo(1);
+        String downloadUrl = (String) ready.body().get("downloadUrl");
+        assertThat(downloadUrl).contains("/internal/v1/exports/" + exportId + "/download");
+
+        RawResponse file = download(downloadUrl, flow.clientToken(), Role.CLIENT_OWNER);
+        assertThat(file.status()).isEqualTo(200);
+        String csv = new String(file.body(), StandardCharsets.UTF_8);
+        assertThat(csv).startsWith("\uFEFF");
+        assertThat(csv).contains("REQ-2026-900201");
+        assertThat(csv).doesNotContain("REQ-2026-900202");
+
+        RawResponse secondDownload = download(downloadUrl, flow.clientToken(), Role.CLIENT_OWNER);
+        assertThat(secondDownload.status()).isEqualTo(404);
+
+        assertThat(jdbc.queryForList("select action from audit_log "
+                        + "where entity_type = 'EXPORT' and entity_id = ?", String.class, exportId))
+                .contains("EXPORT_REQUESTED", "EXPORT_COMPLETED", "EXPORT_DOWNLOADED");
+    }
+
+    @Test
+    void pdfExportBuildsDossierWithCyrillicText() throws Exception {
+        Flow flow = bootstrapWithManager("LARGE");
+        String number = (String) card(flow).body().get("number");
+
+        ApiResponse created = post("/internal/v1/exports/requests",
+                flow.managerToken(), Role.SALES_MANAGER,
+                Map.of("format", "PDF", "requestId", flow.requestId().toString()));
+        assertStatus(created, 202);
+        UUID exportId = UUID.fromString((String) created.body().get("id"));
+        exportProcessor.processQueued();
+
+        ApiResponse ready = get("/internal/v1/exports/" + exportId,
+                flow.managerToken(), Role.SALES_MANAGER);
+        assertStatus(ready, 200);
+        assertThat(ready.body().get("status")).isEqualTo("READY");
+        RawResponse file = download((String) ready.body().get("downloadUrl"),
+                flow.managerToken(), Role.SALES_MANAGER);
+        assertThat(file.status()).isEqualTo(200);
+        assertThat(file.contentType()).contains("application/pdf");
+
+        try (PDDocument document = Loader.loadPDF(file.body())) {
+            String text = new PDFTextStripper().getText(document);
+            assertThat(text).contains("Досье заявки");
+            assertThat(text).contains(number);
+            assertThat(text).contains("ИП Соколов");
+        }
+    }
+
+    @Test
+    void exportValidatesFiltersAndPdfTarget() {
+        Flow flow = bootstrapWithManager("LARGE");
+
+        ApiResponse jsonbFilter = post("/internal/v1/exports/requests",
+                flow.managerToken(), Role.SALES_MANAGER,
+                Map.of("format", "CSV", "filters", Map.of("managerId", flow.managerId().toString())));
+        assertStatus(jsonbFilter, 422);
+        assertThat(jsonbFilter.body().get("code")).isEqualTo("VALIDATION_FAILED");
+
+        ApiResponse withoutRequest = post("/internal/v1/exports/requests",
+                flow.managerToken(), Role.SALES_MANAGER, Map.of("format", "PDF"));
+        assertStatus(withoutRequest, 422);
+
+        AppUser other = createUser("other.owner", "Другой владелец");
+        Company otherCompany = createCompany("ООО Другая", "7725012342",
+                CompanyStatus.ACTIVE, other);
+        UUID foreignRequest = insertClosedRequest(otherCompany.getId(), "REQ-2026-900301",
+                other.getId(), "SMB", "2026-11-20");
+        ApiResponse foreignPdf = post("/internal/v1/exports/requests",
+                flow.managerToken(), Role.SALES_MANAGER,
+                Map.of("format", "PDF", "requestId", foreignRequest.toString()));
+        assertStatus(foreignPdf, 404);
+    }
+
+    private UUID insertClosedRequest(UUID companyId, String number, UUID createdBy,
+                                     String segment, String closedDate) {
+        UUID id = UUID.randomUUID();
+        jdbc.update("""
+                insert into request (id, number, company_id, created_by, status, status_changed_at,
+                    integration_error, commitment_level, route_version, address, segment,
+                    request_class, submitted_at, closed_at, created_at, updated_at,
+                    accepted_by_default)
+                values (?, ?, ?, ?, 'CLOSED', now(), false, 0, 1,
+                    'Архивный адрес', ?, 'LARGE',
+                    timestamptz '2026-11-01 10:00:00+00',
+                    (?::date + time '10:00')::timestamptz,
+                    timestamptz '2026-11-01 10:00:00+00',
+                    timestamptz '2026-11-15 10:00:00+00', false)
+                """, id, number, companyId, createdBy, segment, closedDate);
+        return id;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> content(ApiResponse response) {
+        return (List<Map<String, Object>>) response.body().get("content");
+    }
+
+    private static List<String> numbers(List<Map<String, Object>> content) {
+        return content.stream().map(row -> (String) row.get("number")).toList();
+    }
+
+    private RawResponse download(String path, String token, Role role) {
+        try {
+            HttpRequest request = HttpRequest.newBuilder(
+                            URI.create("http://localhost:" + port + path))
+                    .timeout(Duration.ofSeconds(30))
+                    .header("X-Internal-Token", internalToken)
+                    .header("Authorization", "Bearer " + token)
+                    .header("X-Active-Role", role.name())
+                    .GET()
+                    .build();
+            HttpResponse<byte[]> response = HttpClient.newHttpClient()
+                    .send(request, HttpResponse.BodyHandlers.ofByteArray());
+            return new RawResponse(response.statusCode(), response.body(),
+                    response.headers().firstValue("Content-Type").orElse(""));
+        } catch (Exception ex) {
+            throw new AssertionError("Скачивание " + path + " не выполнено", ex);
+        }
+    }
+
+    private record RawResponse(int status, byte[] body, String contentType) {
+    }
+}
