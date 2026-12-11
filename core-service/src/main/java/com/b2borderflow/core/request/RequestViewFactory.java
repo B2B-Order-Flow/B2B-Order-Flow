@@ -98,6 +98,7 @@ public class RequestViewFactory {
         RequestView view = new RequestView()
                 .id(request.getId())
                 .number(request.getNumber())
+                .parentRequestId(request.getParentRequestId())
                 .companyId(request.getCompanyId())
                 .companyName(company == null ? null : company.getName())
                 .status(ApiEnums.requestStatus(request.getStatus()))
