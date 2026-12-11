@@ -150,8 +150,15 @@ class WeekThreeEndToEndIntegrationTest extends WeekThreeApiSupport {
 
         ApiResponse withManagement = card(flow);
         assertThat(withManagement.body().get("status")).isEqualTo("IN_APPROVAL");
-        assertStatus(approve(UUID.fromString((String) stageOf(withManagement, "MGMT_APPROVAL").get("id")),
-                flow.b2bHeadToken(), Role.B2B_HEAD,
+        UUID managementId = UUID.fromString((String) stageOf(withManagement, "MGMT_APPROVAL").get("id"));
+        // Очередь роли B2B_HEAD: enum-параметр не должен давать 400 MALFORMED_REQUEST.
+        ApiResponse queue = get("/internal/v1/stages?queueRole=B2B_HEAD&status=QUEUED&size=100",
+                flow.b2bHeadToken(), Role.B2B_HEAD);
+        assertStatus(queue, 200);
+        assertThat((List<Map<String, Object>>) queue.body().get("content"))
+                .extracting(stage -> stage.get("id"))
+                .contains(managementId.toString());
+        assertStatus(approve(managementId, flow.b2bHeadToken(), Role.B2B_HEAD,
                 idVersion(stageOf(withManagement, "MGMT_APPROVAL"))), 200);
         assertThat(card(flow).body().get("status")).isEqualTo("CONTRACT_SIGNING");
 
