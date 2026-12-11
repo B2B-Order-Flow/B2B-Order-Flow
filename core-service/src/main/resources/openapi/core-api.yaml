@@ -3029,7 +3029,25 @@ components:
       enum: [OFFER, STANDARD, CLIENT_FORM]
     Role:
       type: string
+      description: |
+        Роль пользователя. Значения — единый перечень для токена, ролей компании
+        и ролей очередей этапов. `x-enum-varnames` фиксирует имена констант
+        генератора: без него `B2B_HEAD` превращается в `B2_B_HEAD` и Spring
+        не связывает query-параметр `queueRole=B2B_HEAD` (400 MALFORMED_REQUEST).
       enum:
+        - CLIENT_OWNER
+        - CLIENT_ADMIN
+        - CLIENT_REQUESTER
+        - SALES_MANAGER
+        - TECH_SPECIALIST
+        - LAWYER
+        - FINANCE_CONTROLLER
+        - PROCUREMENT_SPECIALIST
+        - B2B_HEAD
+        - ENGINEER
+        - COORDINATOR
+        - ADMIN
+      x-enum-varnames:
         - CLIENT_OWNER
         - CLIENT_ADMIN
         - CLIENT_REQUESTER

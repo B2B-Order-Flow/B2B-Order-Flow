@@ -14,6 +14,8 @@ public enum ErrorCode {
     COMPANY_NOT_CONFIRMED(HttpStatus.UNPROCESSABLE_ENTITY, "Компания не подтверждена", false),
     COMPANY_INN_EXISTS(HttpStatus.CONFLICT, "Компания с таким ИНН уже существует", false),
     COMPANY_INN_NOT_FOUND(HttpStatus.UNPROCESSABLE_ENTITY, "ИНН не найден в справочнике", false),
+    EXPORT_TOO_LARGE(HttpStatus.UNPROCESSABLE_ENTITY, "Слишком широкая выгрузка", false),
+    EXPORT_IN_PROGRESS(HttpStatus.TOO_MANY_REQUESTS, "Уже выполняется экспорт", false),
     EXTERNAL_SYSTEM_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "Внешняя система недоступна", true),
     ILLEGAL_TRANSITION(HttpStatus.CONFLICT, "Переход недопустим из текущего статуса", false),
     VERSION_CONFLICT(HttpStatus.CONFLICT, "Версия объекта устарела", false),

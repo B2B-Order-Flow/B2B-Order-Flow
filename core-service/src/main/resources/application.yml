@@ -65,3 +65,11 @@ app:
     max-attempts: 3
     retry-delay: 200ms
     retry-multiplier: 3
+  exports:
+    # Файлы выгрузок не должны попадать в каталог приложения (archive-export.md, 6.4).
+    directory: ${EXPORT_DIR:${java.io.tmpdir}/b2b-orderflow-exports}
+    max-rows: ${EXPORT_MAX_ROWS:50000}
+    retention: ${EXPORT_RETENTION:24h}
+    scheduler-enabled: ${EXPORT_SCHEDULER_ENABLED:true}
+    scheduler-delay-ms: ${EXPORT_SCHEDULER_DELAY_MS:1000}
+    cleanup-delay-ms: ${EXPORT_CLEANUP_DELAY_MS:3600000}

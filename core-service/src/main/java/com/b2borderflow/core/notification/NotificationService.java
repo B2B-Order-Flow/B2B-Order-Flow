@@ -83,6 +83,21 @@ public class NotificationService {
         eventStreamService.publishAfterCommit(created);
     }
 
+    /** Уведомление без заявки: например, готовность файла экспорта. */
+    @Transactional
+    public void notifyUser(UUID recipient, UUID requestId, String eventType,
+                           Map<String, Object> payload) {
+        if (recipient == null) {
+            return;
+        }
+        Notification notification = new Notification();
+        notification.setRecipientUserId(recipient);
+        notification.setRequestId(requestId);
+        notification.setEventType(eventType);
+        notification.setPayload(payload == null ? Map.of() : Map.copyOf(payload));
+        eventStreamService.publishAfterCommit(List.of(notificationRepository.save(notification)));
+    }
+
     @Transactional
     public void notifyUsers(Collection<UUID> recipients, Request request, String eventType,
                             Map<String, Object> payload) {

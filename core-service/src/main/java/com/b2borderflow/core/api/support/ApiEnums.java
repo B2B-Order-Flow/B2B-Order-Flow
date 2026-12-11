@@ -19,10 +19,6 @@ public final class ApiEnums {
         if (value == null) {
             return null;
         }
-        // Генератор превращает B2B_HEAD в B2_B_HEAD, поэтому простое valueOf(name) не работает.
-        if (value == com.b2borderflow.core.domain.Role.B2B_HEAD) {
-            return Role.B2_B_HEAD;
-        }
         return Role.valueOf(value.name());
     }
 
