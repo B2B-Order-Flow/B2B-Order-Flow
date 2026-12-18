@@ -67,7 +67,8 @@ public class CsvExportWriter {
             int page = 0;
             while (true) {
                 Page<Request> chunk = archiveService.page(user, filter,
-                        PageRequest.of(page, PAGE_SIZE, Sort.by(Sort.Direction.DESC, "createdAt")));
+                        PageRequest.of(page, PAGE_SIZE, Sort.by(Sort.Direction.DESC, "createdAt")
+                                .and(Sort.by(Sort.Direction.DESC, "id"))));
                 if (chunk.isEmpty()) {
                     break;
                 }

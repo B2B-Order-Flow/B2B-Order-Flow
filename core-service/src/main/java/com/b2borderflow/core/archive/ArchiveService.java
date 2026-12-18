@@ -189,7 +189,10 @@ public class ArchiveService {
                 }
             }
         }
-        return PageRequest.of(page, size, Sort.by(direction, property));
+        // id как вторичный ключ делает страницы стабильными при равных значениях
+        // сортируемого поля и не даёт CSV пропустить или задвоить строку.
+        Sort order = Sort.by(direction, property).and(Sort.by(direction, "id"));
+        return PageRequest.of(page, size, order);
     }
 
     private static PageInfo pageInfo(Page<?> result) {
