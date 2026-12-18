@@ -492,11 +492,18 @@ paths:
       responses:
         '200':
           description: Export file
+          headers:
+            Content-Disposition:
+              description: Attachment filename
+              schema: {type: string}
           content:
             text/csv:
               schema: {type: string, format: binary}
             application/pdf:
               schema: {type: string, format: binary}
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
 components:
   securitySchemes:
     bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}

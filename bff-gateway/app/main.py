@@ -517,9 +517,7 @@ async def get_requests_export(export_id: str, request: Request, client: CoreClie
         # Ядро отдаёт внутреннюю ссылку; наружу публикуем маршрут шлюза.
         payload["downloadUrl"] = public_location(payload["downloadUrl"])
     headers = {
-        key: value
-        for key, value in response.headers.items()
-        if key.lower() not in {"content-length", "content-type"}
+        key: value for key, value in response.headers.items() if key.lower() not in {"content-length", "content-type"}
     }
     return JSONResponse(payload, status_code=response.status_code, headers=headers)
 
