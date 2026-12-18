@@ -106,9 +106,8 @@ public class PdfDossierWriter {
                 : decisionRepository.findByStageIdInOrderByDecidedAtAsc(stageIds);
         List<RequestRevision> revisions =
                 revisionRepository.findAllByRequestIdOrderByRevisionNoAsc(request.getId());
-        List<AuditLog> history = clientView
-                ? List.of()
-                : auditRepository.findByRequestIdOrderByCreatedAtAsc(request.getId(), Pageable.unpaged())
+        List<AuditLog> history =
+                auditRepository.findByRequestIdOrderByCreatedAtAsc(request.getId(), Pageable.unpaged())
                         .getContent();
         List<SlaTimer> timers = clientView
                 ? List.of()
@@ -259,20 +258,28 @@ public class PdfDossierWriter {
             }
             writer.blank();
 
-            if (!clientView) {
-                writer.heading("История");
-                if (history.isEmpty()) {
-                    writer.paragraph("Записей аудита нет.");
-                } else {
-                    for (AuditLog entry : history) {
-                        writer.paragraph(date(entry.getCreatedAt())
-                                + " · " + entry.getAction()
-                                + (entry.getFromStatus() == null && entry.getToStatus() == null
-                                ? "" : " · " + text(entry.getFromStatus()) + " → " + text(entry.getToStatus()))
-                                + (entry.getActorId() == null ? ""
-                                : " · " + userNames.getOrDefault(entry.getActorId(), text(entry.getActorId())))
-                                + (entry.getComment() == null ? "" : " · " + entry.getComment()));
+            writer.heading("История");
+            if (history.isEmpty()) {
+                writer.paragraph("Записей аудита нет.");
+            } else {
+                for (AuditLog entry : history) {
+                    StringBuilder line = new StringBuilder()
+                            .append(date(entry.getCreatedAt()))
+                            .append(" · ").append(entry.getAction());
+                    if (entry.getFromStatus() != null || entry.getToStatus() != null) {
+                        line.append(" · ").append(text(entry.getFromStatus()))
+                                .append(" → ").append(text(entry.getToStatus()));
                     }
+                    if (!clientView) {
+                        if (entry.getActorId() != null) {
+                            line.append(" · ").append(userNames.getOrDefault(
+                                    entry.getActorId(), text(entry.getActorId())));
+                        }
+                        if (entry.getComment() != null) {
+                            line.append(" · ").append(entry.getComment());
+                        }
+                    }
+                    writer.paragraph(line.toString());
                 }
             }
 

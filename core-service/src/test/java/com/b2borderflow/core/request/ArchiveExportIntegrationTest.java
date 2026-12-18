@@ -17,6 +17,7 @@ import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.Statement;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -342,6 +343,101 @@ class ArchiveExportIntegrationTest extends WeekThreeApiSupport {
             Thread.sleep(50);
         }
         throw new AssertionError("Оба запроса не дошли до вставки задания экспорта");
+    }
+
+    @Test
+    void archiveListAndCsvReturnSameFilteredSelectionAcrossPages() {
+        Flow flow = bootstrapWithManager("LARGE");
+        UUID companyId = jdbc.queryForObject("select company_id from request where id = ?",
+                UUID.class, flow.requestId());
+        UUID clientId = jdbc.queryForObject("select created_by from request where id = ?",
+                UUID.class, flow.requestId());
+        int total = 520;
+        List<String> expected = new ArrayList<>();
+        for (int index = 0; index < total; index++) {
+            String number = String.format("REQ-2026-%06d", 910000 + index);
+            insertClosedRequest(companyId, number, clientId, "LARGE", "2026-11-15");
+            expected.add(number);
+        }
+
+        List<String> listNumbers = new ArrayList<>();
+        for (int page = 0; page < (total + 99) / 100; page++) {
+            ApiResponse list = get("/internal/v1/archive/requests?status=CLOSED&segment=LARGE"
+                            + "&closedFrom=2026-11-01&closedTo=2026-11-30&page=" + page
+                            + "&size=100&sort=createdAt,desc",
+                    flow.clientToken(), Role.CLIENT_OWNER);
+            assertStatus(list, 200);
+            assertThat(number(((Map<?, ?>) list.body().get("page")).get("totalElements")))
+                    .isEqualTo(total);
+            listNumbers.addAll(numbers(content(list)));
+        }
+        assertThat(listNumbers).hasSize(total).doesNotHaveDuplicates()
+                .containsExactlyInAnyOrderElementsOf(expected);
+
+        Map<String, Object> filters = Map.of(
+                "status", List.of("CLOSED"),
+                "segment", List.of("LARGE"),
+                "closedFrom", "2026-11-01",
+                "closedTo", "2026-11-30");
+        ApiResponse created = post("/internal/v1/exports/requests",
+                flow.clientToken(), Role.CLIENT_OWNER,
+                Map.of("format", "CSV", "filters", filters));
+        assertStatus(created, 202);
+        UUID exportId = UUID.fromString((String) created.body().get("id"));
+        exportProcessor.processQueued();
+
+        ApiResponse ready = get("/internal/v1/exports/" + exportId,
+                flow.clientToken(), Role.CLIENT_OWNER);
+        assertStatus(ready, 200);
+        assertThat(ready.body().get("status")).isEqualTo("READY");
+        assertThat(number(ready.body().get("rowCount"))).isEqualTo(total);
+        RawResponse file = download((String) ready.body().get("downloadUrl"),
+                flow.clientToken(), Role.CLIENT_OWNER);
+        assertThat(file.status()).isEqualTo(200);
+        String csv = new String(file.body(), StandardCharsets.UTF_8);
+        assertThat(csv).startsWith("\uFEFF");
+        List<String> csvNumbers = csv.substring(1).lines().skip(1)
+                .map(line -> line.split(";", 2)[0])
+                .toList();
+        assertThat(csvNumbers).hasSize(total).doesNotHaveDuplicates()
+                .containsExactlyInAnyOrderElementsOf(expected);
+    }
+
+    @Test
+    void clientPdfIncludesVisibleHistoryWithoutInternalData() throws Exception {
+        Flow flow = bootstrapWithManager("LARGE");
+        UUID techStage = techCheckStage(flow);
+        long techVersion = claimStage(techStage, flow.techToken());
+        String secret = "Секретный внутренний комментарий";
+        assertStatus(post("/internal/v1/stages/" + techStage + "/tech-result",
+                flow.techToken(), Role.TECH_SPECIALIST,
+                Map.of("result", "NONE", "reasonCode", "OTHER",
+                        "comment", secret, "version", techVersion)), 200);
+
+        ApiResponse created = post("/internal/v1/exports/requests",
+                flow.clientToken(), Role.CLIENT_OWNER,
+                Map.of("format", "PDF", "requestId", flow.requestId().toString()));
+        assertStatus(created, 202);
+        UUID exportId = UUID.fromString((String) created.body().get("id"));
+        exportProcessor.processQueued();
+
+        ApiResponse ready = get("/internal/v1/exports/" + exportId,
+                flow.clientToken(), Role.CLIENT_OWNER);
+        assertStatus(ready, 200);
+        assertThat(ready.body().get("status")).isEqualTo("READY");
+        RawResponse file = download((String) ready.body().get("downloadUrl"),
+                flow.clientToken(), Role.CLIENT_OWNER);
+        assertThat(file.status()).isEqualTo(200);
+        try (PDDocument document = Loader.loadPDF(file.body())) {
+            String text = new PDFTextStripper().getText(document);
+            assertThat(text).contains("История");
+            assertThat(text).contains("REQUEST_CREATED", "REQUEST_SUBMITTED",
+                    "REQUEST_TECH_RESULT_SET", "REQUEST_STATUS_CHANGED");
+            assertThat(text).doesNotContain(secret);
+            assertThat(text).doesNotContain("Павел Орлов");
+            assertThat(text).doesNotContain("Анна Смирнова");
+            assertThat(text).doesNotContain("SLA");
+        }
     }
 
     private UUID insertClosedRequest(UUID companyId, String number, UUID createdBy,
