@@ -43,7 +43,9 @@ async def proxy(
         return problem(500, "INTERNAL_ERROR", "Внутренняя ошибка сервиса", correlation_id_context.get(), False)
     content_type = upstream.headers.get("content-type", "application/json")
     response_headers = {
-        name: upstream.headers[name] for name in ("location", "x-correlation-id") if name in upstream.headers
+        name: upstream.headers[name]
+        for name in ("location", "x-correlation-id", "content-disposition", "cache-control")
+        if name in upstream.headers
     }
     if "location" in response_headers:
         response_headers["location"] = public_location(response_headers["location"])
