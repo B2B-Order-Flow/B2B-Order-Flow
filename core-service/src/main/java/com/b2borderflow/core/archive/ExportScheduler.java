@@ -22,17 +22,20 @@ public class ExportScheduler {
         this.exportService = exportService;
     }
 
-    @Scheduled(fixedDelayString = "${app.exports.scheduler-delay-ms:1000}")
+    @Scheduled(scheduler = "exportTaskScheduler",
+            fixedDelayString = "${app.exports.scheduler-delay-ms:1000}")
     public void process() {
         processor.processQueued();
     }
 
-    @Scheduled(fixedDelayString = "${app.exports.cleanup-delay-ms:3600000}")
+    @Scheduled(scheduler = "exportTaskScheduler",
+            fixedDelayString = "${app.exports.cleanup-delay-ms:3600000}")
     public void cleanup() {
         exportService.expireOutdated();
     }
 
-    @Scheduled(fixedDelayString = "${app.exports.recovery-delay-ms:60000}")
+    @Scheduled(scheduler = "exportTaskScheduler",
+            fixedDelayString = "${app.exports.recovery-delay-ms:60000}")
     public void recoverStaleRunning() {
         exportService.failStaleRunningJobs();
     }
