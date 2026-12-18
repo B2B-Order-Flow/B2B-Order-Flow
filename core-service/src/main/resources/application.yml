@@ -70,6 +70,8 @@ app:
     directory: ${EXPORT_DIR:${java.io.tmpdir}/b2b-orderflow-exports}
     max-rows: ${EXPORT_MAX_ROWS:50000}
     retention: ${EXPORT_RETENTION:24h}
+    running-timeout: ${EXPORT_RUNNING_TIMEOUT:30m}
+    recovery-delay-ms: ${EXPORT_RECOVERY_DELAY_MS:60000}
     scheduler-enabled: ${EXPORT_SCHEDULER_ENABLED:true}
     scheduler-delay-ms: ${EXPORT_SCHEDULER_DELAY_MS:1000}
     cleanup-delay-ms: ${EXPORT_CLEANUP_DELAY_MS:3600000}

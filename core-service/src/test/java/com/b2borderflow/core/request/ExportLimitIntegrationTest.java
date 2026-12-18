@@ -2,6 +2,7 @@ package com.b2borderflow.core.request;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.b2borderflow.core.archive.ExportProcessor;
 import com.b2borderflow.core.company.Company;
 import com.b2borderflow.core.company.CompanyStatus;
 import com.b2borderflow.core.domain.Role;
@@ -10,11 +11,15 @@ import com.b2borderflow.core.user.AppUser;
 import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.context.TestPropertySource;
 
 /** Лимит строк CSV-выгрузки (archive-export.md, 6.2) на уменьшенном пределе. */
 @TestPropertySource(properties = "app.exports.max-rows=1")
 class ExportLimitIntegrationTest extends AbstractIntegrationTest {
+
+    @Autowired
+    private ExportProcessor exportProcessor;
 
     @Test
     void exportAboveConfiguredRowLimitIsRejected() {
@@ -33,6 +38,33 @@ class ExportLimitIntegrationTest extends AbstractIntegrationTest {
         assertThat(response.body().get("code")).isEqualTo("EXPORT_TOO_LARGE");
         assertThat(jdbc.queryForObject("select count(*) from export_job",
                 Integer.class)).isZero();
+    }
+
+    @Test
+    void exportAboveLimitAddedBeforeProcessingFailsJob() {
+        AppUser client = createUser("late.client", "Клиент позднего лимита");
+        Company company = createCompany("ООО Поздний лимит", "7725012344",
+                CompanyStatus.ACTIVE, client);
+        createUser("late.coordinator", "Координатор позднего лимита", Role.COORDINATOR);
+        insertClosed(company.getId(), "REQ-2026-900411", client.getId());
+        String coordinatorToken = login("late.coordinator");
+
+        ApiResponse created = post("/internal/v1/exports/requests",
+                coordinatorToken, Role.COORDINATOR,
+                Map.of("format", "CSV", "filters", Map.of()));
+        assertStatus(created, 202);
+        UUID exportId = UUID.fromString((String) created.body().get("id"));
+
+        // Заявка появилась после постановки задания в очередь.
+        insertClosed(company.getId(), "REQ-2026-900412", client.getId());
+        exportProcessor.processQueued();
+
+        ApiResponse failed = get("/internal/v1/exports/" + exportId,
+                coordinatorToken, Role.COORDINATOR);
+        assertStatus(failed, 200);
+        assertThat(failed.body().get("status")).isEqualTo("FAILED");
+        assertThat(failed.body().get("errorCode")).isEqualTo("EXPORT_TOO_LARGE");
+        assertThat(failed.body().get("downloadUrl")).isNull();
     }
 
     private static void assertStatus(ApiResponse response, int expected) {

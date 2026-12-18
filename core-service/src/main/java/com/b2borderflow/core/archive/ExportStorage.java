@@ -50,6 +50,16 @@ public class ExportStorage {
         }
     }
 
+    /** Удаляет файл, который мог остаться от прерванного задания до записи filePath. */
+    public void deleteExpected(ExportJob job) {
+        Path path = root.resolve(fileName(job.getId(), job.getFormat()));
+        try {
+            Files.deleteIfExists(path);
+        } catch (IOException ex) {
+            throw new UncheckedIOException("Не удалось удалить файл прерванной выгрузки", ex);
+        }
+    }
+
     private static String fileName(UUID exportId, ExportFormat format) {
         return "export-" + exportId + "." + format.name().toLowerCase(Locale.ROOT);
     }

@@ -2,6 +2,8 @@ package com.b2borderflow.core.archive;
 
 import com.b2borderflow.core.company.Company;
 import com.b2borderflow.core.company.CompanyRepository;
+import com.b2borderflow.core.error.ApiException;
+import com.b2borderflow.core.error.ErrorCode;
 import com.b2borderflow.core.request.Request;
 import com.b2borderflow.core.security.CurrentUser;
 import com.b2borderflow.core.user.AppUser;
@@ -19,6 +21,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
@@ -38,13 +41,16 @@ public class CsvExportWriter {
     private final ArchiveService archiveService;
     private final CompanyRepository companyRepository;
     private final AppUserRepository userRepository;
+    private final int maxRows;
 
     public CsvExportWriter(ArchiveService archiveService,
                            CompanyRepository companyRepository,
-                           AppUserRepository userRepository) {
+                           AppUserRepository userRepository,
+                           @Value("${app.exports.max-rows:50000}") int maxRows) {
         this.archiveService = archiveService;
         this.companyRepository = companyRepository;
         this.userRepository = userRepository;
+        this.maxRows = maxRows;
     }
 
     /** Пишет строки постранично и возвращает фактическое число строк (без заголовка). */
@@ -64,6 +70,12 @@ public class CsvExportWriter {
                         PageRequest.of(page, PAGE_SIZE, Sort.by(Sort.Direction.DESC, "createdAt")));
                 if (chunk.isEmpty()) {
                     break;
+                }
+                // Данные могли измениться после постановки задания: лимит
+                // проверяем ещё раз по фактически выгружаемым строкам.
+                if (written + chunk.getNumberOfElements() > maxRows) {
+                    throw new ApiException(ErrorCode.EXPORT_TOO_LARGE,
+                            "Фильтры слишком широкие: строк больше лимита " + maxRows);
                 }
                 Map<UUID, String> companyNames = companyNames(chunk.getContent());
                 Map<UUID, String> managerNames = clientView

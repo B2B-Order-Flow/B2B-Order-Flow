@@ -23,7 +23,10 @@ import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -35,8 +38,15 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class ExportService {
 
+    private static final Logger log = LoggerFactory.getLogger(ExportService.class);
+
     private static final List<ExportStatus> ACTIVE_STATUSES =
             List.of(ExportStatus.QUEUED, ExportStatus.RUNNING);
+
+    /** Машинный код задания, прерванного остановкой процесса. */
+    public static final String ERROR_INTERRUPTED = "EXPORT_INTERRUPTED";
+
+    private static final String ACTIVE_EXPORT_INDEX = "ux_export_job_active_user";
 
     private final ExportJobRepository jobRepository;
     private final RequestRepository requestRepository;
@@ -49,6 +59,7 @@ public class ExportService {
     private final Clock clock;
     private final int maxRows;
     private final Duration retention;
+    private final Duration runningTimeout;
 
     public ExportService(ExportJobRepository jobRepository,
                          RequestRepository requestRepository,
@@ -60,7 +71,8 @@ public class ExportService {
                          NotificationService notificationService,
                          Clock clock,
                          @Value("${app.exports.max-rows:50000}") int maxRows,
-                         @Value("${app.exports.retention:24h}") Duration retention) {
+                         @Value("${app.exports.retention:24h}") Duration retention,
+                         @Value("${app.exports.running-timeout:30m}") Duration runningTimeout) {
         this.jobRepository = jobRepository;
         this.requestRepository = requestRepository;
         this.accessPolicy = accessPolicy;
@@ -72,6 +84,7 @@ public class ExportService {
         this.clock = clock;
         this.maxRows = maxRows;
         this.retention = retention;
+        this.runningTimeout = runningTimeout;
     }
 
     @Transactional
@@ -129,7 +142,18 @@ public class ExportService {
         job.setFilters(filter.toMap());
         job.setRowCount(rowCount);
         job.setDownloadToken(UUID.randomUUID());
-        ExportJob saved = jobRepository.saveAndFlush(job);
+        ExportJob saved;
+        try {
+            saved = jobRepository.saveAndFlush(job);
+        } catch (DataIntegrityViolationException ex) {
+            // Два одновременных запроса прошли проверку exists до вставки. Гонку
+            // ловит частичный уникальный индекс; для клиента это тот же 429.
+            if (violatesActiveExportIndex(ex)) {
+                throw new ApiException(ErrorCode.EXPORT_IN_PROGRESS,
+                        "У пользователя уже выполняется экспорт");
+            }
+            throw ex;
+        }
 
         auditService.record(actor, companyId, requestId, AuditAction.EXPORT_REQUESTED,
                 "EXPORT", saved.getId(), null, null, null,
@@ -200,6 +224,51 @@ public class ExportService {
                 "EXPORT", job.getId(), null, null, null, Map.of("errorCode", errorCode));
     }
 
+    /**
+     * Задания RUNNING после остановки процесса некому завершать: переводим их
+     * в FAILED, чтобы они не блокировали новые выгрузки пользователя.
+     */
+    @Transactional
+    public int failInterruptedJobs() {
+        return failRunningJobs(jobRepository.findByStatus(ExportStatus.RUNNING));
+    }
+
+    /** Страховка от зависшего задания без перезапуска: старше running-timeout. */
+    @Transactional
+    public int failStaleRunningJobs() {
+        OffsetDateTime cutoff = OffsetDateTime.now(clock).minus(runningTimeout);
+        return failRunningJobs(jobRepository.findStaleRunning(ExportStatus.RUNNING, cutoff));
+    }
+
+    private int failRunningJobs(List<ExportJob> jobs) {
+        OffsetDateTime now = OffsetDateTime.now(clock);
+        for (ExportJob job : jobs) {
+            job.setStatus(ExportStatus.FAILED);
+            job.setErrorCode(ERROR_INTERRUPTED);
+            job.setFinishedAt(now);
+            try {
+                storage.deleteExpected(job);
+            } catch (RuntimeException ex) {
+                log.warn("Не удалось удалить файл прерванной выгрузки {}", job.getId(), ex);
+            }
+            jobRepository.saveAndFlush(job);
+            auditService.recordSystem(job.getCompanyId(), job.getRequestId(), AuditAction.EXPORT_FAILED,
+                    "EXPORT", job.getId(), null, null, null,
+                    Map.of("errorCode", ERROR_INTERRUPTED));
+        }
+        return jobs.size();
+    }
+
+    private static boolean violatesActiveExportIndex(Throwable error) {
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            String message = cause.getMessage();
+            if (message != null && message.contains(ACTIVE_EXPORT_INDEX)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     @Transactional
     public Download download(UUID exportId, String token) {
         CurrentUser actor = currentUserProvider.current();
@@ -248,7 +317,8 @@ public class ExportService {
 
     private ExportJobView view(ExportJob job) {
         URI downloadUrl = null;
-        if (job.getStatus() == ExportStatus.READY && job.getDownloadToken() != null) {
+        if (job.getStatus() == ExportStatus.READY
+                && job.getDownloadedAt() == null && job.getDownloadToken() != null) {
             downloadUrl = URI.create("/internal/v1/exports/" + job.getId()
                     + "/download?token=" + job.getDownloadToken());
         }

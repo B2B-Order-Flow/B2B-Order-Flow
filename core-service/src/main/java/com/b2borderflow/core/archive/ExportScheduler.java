@@ -31,4 +31,9 @@ public class ExportScheduler {
     public void cleanup() {
         exportService.expireOutdated();
     }
+
+    @Scheduled(fixedDelayString = "${app.exports.recovery-delay-ms:60000}")
+    public void recoverStaleRunning() {
+        exportService.failStaleRunningJobs();
+    }
 }

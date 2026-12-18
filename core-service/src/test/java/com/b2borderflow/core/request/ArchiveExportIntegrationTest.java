@@ -3,6 +3,7 @@ package com.b2borderflow.core.request;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.b2borderflow.core.archive.ExportProcessor;
+import com.b2borderflow.core.archive.ExportService;
 import com.b2borderflow.core.company.Company;
 import com.b2borderflow.core.company.CompanyStatus;
 import com.b2borderflow.core.domain.Role;
@@ -13,10 +14,19 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.sql.Connection;
+import java.sql.Statement;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import javax.sql.DataSource;
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.text.PDFTextStripper;
@@ -31,6 +41,12 @@ class ArchiveExportIntegrationTest extends WeekThreeApiSupport {
 
     @Autowired
     private ExportProcessor exportProcessor;
+
+    @Autowired
+    private ExportService exportService;
+
+    @Autowired
+    private DataSource dataSource;
 
     @Test
     void createsNewDraftFromRejectedRequestWithParentLink() {
@@ -172,6 +188,12 @@ class ArchiveExportIntegrationTest extends WeekThreeApiSupport {
         RawResponse secondDownload = download(downloadUrl, flow.clientToken(), Role.CLIENT_OWNER);
         assertThat(secondDownload.status()).isEqualTo(404);
 
+        ApiResponse afterDownload = get("/internal/v1/exports/" + exportId,
+                flow.clientToken(), Role.CLIENT_OWNER);
+        assertStatus(afterDownload, 200);
+        assertThat(afterDownload.body().get("status")).isEqualTo("READY");
+        assertThat(afterDownload.body().get("downloadUrl")).isNull();
+
         assertThat(jdbc.queryForList("select action from audit_log "
                         + "where entity_type = 'EXPORT' and entity_id = ?", String.class, exportId))
                 .contains("EXPORT_REQUESTED", "EXPORT_COMPLETED", "EXPORT_DOWNLOADED");
@@ -229,6 +251,97 @@ class ArchiveExportIntegrationTest extends WeekThreeApiSupport {
                 flow.managerToken(), Role.SALES_MANAGER,
                 Map.of("format", "PDF", "requestId", foreignRequest.toString()));
         assertStatus(foreignPdf, 404);
+    }
+
+    @Test
+    void interruptedRunningJobIsFailedAndDoesNotBlockNewExport() {
+        Flow flow = bootstrapWithManager("LARGE");
+        ApiResponse created = post("/internal/v1/exports/requests",
+                flow.clientToken(), Role.CLIENT_OWNER,
+                Map.of("format", "CSV", "filters", Map.of()));
+        assertStatus(created, 202);
+        UUID interruptedId = UUID.fromString((String) created.body().get("id"));
+        jdbc.update("update export_job set status = 'RUNNING', started_at = now() where id = ?",
+                interruptedId);
+
+        int recovered = exportService.failInterruptedJobs();
+        assertThat(recovered).isGreaterThanOrEqualTo(1);
+
+        ApiResponse failed = get("/internal/v1/exports/" + interruptedId,
+                flow.clientToken(), Role.CLIENT_OWNER);
+        assertStatus(failed, 200);
+        assertThat(failed.body().get("status")).isEqualTo("FAILED");
+        assertThat(failed.body().get("errorCode")).isEqualTo(ExportService.ERROR_INTERRUPTED);
+
+        ApiResponse next = post("/internal/v1/exports/requests",
+                flow.clientToken(), Role.CLIENT_OWNER,
+                Map.of("format", "CSV", "filters", Map.of()));
+        assertStatus(next, 202);
+        UUID staleId = UUID.fromString((String) next.body().get("id"));
+        jdbc.update("update export_job set status = 'RUNNING', "
+                + "started_at = now() - interval '2 hours' where id = ?", staleId);
+
+        assertThat(exportService.failStaleRunningJobs()).isGreaterThanOrEqualTo(1);
+        ApiResponse staleFailed = get("/internal/v1/exports/" + staleId,
+                flow.clientToken(), Role.CLIENT_OWNER);
+        assertStatus(staleFailed, 200);
+        assertThat(staleFailed.body().get("status")).isEqualTo("FAILED");
+        assertThat(staleFailed.body().get("errorCode")).isEqualTo(ExportService.ERROR_INTERRUPTED);
+    }
+
+    @Test
+    void parallelExportRequestsReturn429InsteadOf409() throws Exception {
+        Flow flow = bootstrapWithManager("LARGE");
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        CountDownLatch start = new CountDownLatch(1);
+        try (Connection lock = dataSource.getConnection()) {
+            lock.setAutoCommit(false);
+            try (Statement statement = lock.createStatement()) {
+                statement.execute("lock table export_job in share mode");
+            }
+            Callable<ApiResponse> request = () -> {
+                start.await(10, TimeUnit.SECONDS);
+                return post("/internal/v1/exports/requests", flow.clientToken(), Role.CLIENT_OWNER,
+                        Map.of("format", "CSV", "filters", Map.of()));
+            };
+            Future<ApiResponse> first = pool.submit(request);
+            Future<ApiResponse> second = pool.submit(request);
+            start.countDown();
+            // Оба запроса проходят existsBy и упираются в INSERT под ShareLock.
+            waitForBlockedInserts();
+            lock.rollback();
+
+            List<ApiResponse> responses = List.of(
+                    first.get(30, TimeUnit.SECONDS), second.get(30, TimeUnit.SECONDS));
+            assertThat(responses).extracting(ApiResponse::status)
+                    .containsExactlyInAnyOrder(202, 429);
+            ApiResponse inProgress = responses.stream()
+                    .filter(response -> response.status() == 429)
+                    .findFirst().orElseThrow();
+            assertThat(inProgress.body().get("code")).isEqualTo("EXPORT_IN_PROGRESS");
+            assertThat(jdbc.queryForObject("select count(*) from export_job", Integer.class))
+                    .isEqualTo(1);
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    private void waitForBlockedInserts() throws Exception {
+        String sql = """
+                select count(*) from pg_stat_activity
+                where datname = current_database()
+                  and wait_event_type = 'Lock'
+                  and query ilike '%insert into export_job%'
+                """;
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (System.nanoTime() < deadline) {
+            Integer blocked = jdbc.queryForObject(sql, Integer.class);
+            if (blocked != null && blocked >= 2) {
+                return;
+            }
+            Thread.sleep(50);
+        }
+        throw new AssertionError("Оба запроса не дошли до вставки задания экспорта");
     }
 
     private UUID insertClosedRequest(UUID companyId, String number, UUID createdBy,

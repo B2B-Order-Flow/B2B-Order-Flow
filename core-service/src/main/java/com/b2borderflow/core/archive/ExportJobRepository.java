@@ -7,6 +7,7 @@ import java.util.Optional;
 import java.util.UUID;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 
 public interface ExportJobRepository extends JpaRepository<ExportJob, UUID> {
 
@@ -14,7 +15,17 @@ public interface ExportJobRepository extends JpaRepository<ExportJob, UUID> {
 
     boolean existsByUserIdAndStatusIn(UUID userId, Collection<ExportStatus> statuses);
 
+    List<ExportJob> findByStatus(ExportStatus status);
+
     List<ExportJob> findByStatusAndExpiresAtBefore(ExportStatus status, OffsetDateTime moment);
+
+    @Query("""
+            select j from ExportJob j
+            where j.status = :status
+              and (j.startedAt is null or j.startedAt < :cutoff)
+            """)
+    List<ExportJob> findStaleRunning(@Param("status") ExportStatus status,
+                                     @Param("cutoff") OffsetDateTime cutoff);
 
     /**
      * Забирает одно задание в работу с блокировкой строки: два экземпляра ядра
