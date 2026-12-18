@@ -28,23 +28,29 @@ public class ExportProcessor {
     private final PdfDossierWriter pdfWriter;
     private final AppUserRepository userRepository;
     private final CurrentUserLoader currentUserLoader;
+    private final ExportStartupRecovery startupRecovery;
 
     public ExportProcessor(ExportService exportService,
                            ExportStorage storage,
                            CsvExportWriter csvWriter,
                            PdfDossierWriter pdfWriter,
                            AppUserRepository userRepository,
-                           CurrentUserLoader currentUserLoader) {
+                           CurrentUserLoader currentUserLoader,
+                           ExportStartupRecovery startupRecovery) {
         this.exportService = exportService;
         this.storage = storage;
         this.csvWriter = csvWriter;
         this.pdfWriter = pdfWriter;
         this.userRepository = userRepository;
         this.currentUserLoader = currentUserLoader;
+        this.startupRecovery = startupRecovery;
     }
 
     /** Обрабатывает все задания, стоящие в очереди на момент вызова. */
     public void processQueued() {
+        // До первого claim: иначе планировщик может забрать новую выгрузку и
+        // восстановление ошибочно переведёт её из RUNNING в FAILED.
+        startupRecovery.recoverInterrupted();
         ExportJob job;
         while ((job = exportService.claimNext()) != null) {
             process(job);
