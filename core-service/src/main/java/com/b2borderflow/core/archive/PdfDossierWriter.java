@@ -109,6 +109,9 @@ public class PdfDossierWriter {
         List<AuditLog> history =
                 auditRepository.findByRequestIdOrderByCreatedAtAsc(request.getId(), Pageable.unpaged())
                         .getContent();
+        if (clientView) {
+            history = history.stream().filter(PdfDossierWriter::clientVisibleEvent).toList();
+        }
         List<SlaTimer> timers = clientView
                 ? List.of()
                 : slaTimerRepository.findByRequestIdOrderByCreatedAtAsc(request.getId());
@@ -289,6 +292,14 @@ public class PdfDossierWriter {
             throw new IllegalStateException("Не удалось сформировать PDF-досье", ex);
         }
         return 1;
+    }
+
+    /**
+     * Клиентская история — только события самой заявки. Этапы согласований,
+     * SLA-таймеры и служебные экспортные записи остаются внутренними.
+     */
+    private static boolean clientVisibleEvent(AuditLog entry) {
+        return "REQUEST".equals(entry.getEntityType());
     }
 
     private Map<UUID, String> userNames(List<RequestStage> stages, List<ApprovalDecision> decisions,

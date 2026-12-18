@@ -406,13 +406,28 @@ class ArchiveExportIntegrationTest extends WeekThreeApiSupport {
     @Test
     void clientPdfIncludesVisibleHistoryWithoutInternalData() throws Exception {
         Flow flow = bootstrapWithManager("LARGE");
-        UUID techStage = techCheckStage(flow);
-        long techVersion = claimStage(techStage, flow.techToken());
+        UUID companyId = jdbc.queryForObject("select company_id from request where id = ?",
+                UUID.class, flow.requestId());
         String secret = "Секретный внутренний комментарий";
-        assertStatus(post("/internal/v1/stages/" + techStage + "/tech-result",
-                flow.techToken(), Role.TECH_SPECIALIST,
-                Map.of("result", "NONE", "reasonCode", "OTHER",
-                        "comment", secret, "version", techVersion)), 200);
+
+        // Видимое клиенту событие заявки: в досье должен попасть только код события.
+        jdbc.update("""
+                insert into audit_log (action, entity_type, entity_id, request_id, company_id,
+                    from_status, to_status, comment, actor_id)
+                values ('REQUEST_STATUS_CHANGED', 'REQUEST', ?, ?, ?,
+                    'WITH_MANAGER', 'TECH_CHECK', ?, ?)
+                """, flow.requestId(), flow.requestId(), companyId, secret, flow.managerId());
+        // Внутренние события: SLA и согласование не должны попасть в клиентское досье.
+        jdbc.update("""
+                insert into audit_log (action, entity_type, entity_id, request_id, company_id,
+                    to_status)
+                values ('SLA_WARNING_SENT', 'SLA_TIMER', ?, ?, ?, 'RUNNING')
+                """, UUID.randomUUID(), flow.requestId(), companyId);
+        jdbc.update("""
+                insert into audit_log (action, entity_type, entity_id, request_id, company_id,
+                    to_status)
+                values ('APPROVAL_DECIDED', 'STAGE', ?, ?, ?, 'DONE')
+                """, UUID.randomUUID(), flow.requestId(), companyId);
 
         ApiResponse created = post("/internal/v1/exports/requests",
                 flow.clientToken(), Role.CLIENT_OWNER,
@@ -432,9 +447,9 @@ class ArchiveExportIntegrationTest extends WeekThreeApiSupport {
             String text = new PDFTextStripper().getText(document);
             assertThat(text).contains("История");
             assertThat(text).contains("REQUEST_CREATED", "REQUEST_SUBMITTED",
-                    "REQUEST_TECH_RESULT_SET", "REQUEST_STATUS_CHANGED");
+                    "REQUEST_STATUS_CHANGED");
+            assertThat(text).doesNotContain("SLA_WARNING_SENT", "APPROVAL_DECIDED");
             assertThat(text).doesNotContain(secret);
-            assertThat(text).doesNotContain("Павел Орлов");
             assertThat(text).doesNotContain("Анна Смирнова");
             assertThat(text).doesNotContain("SLA");
         }
