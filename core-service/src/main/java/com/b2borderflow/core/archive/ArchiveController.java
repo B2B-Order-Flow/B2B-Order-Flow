@@ -13,9 +13,6 @@ import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.PathVariable;
-import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /** HTTP-слой архива и экспорта: только вызовы сервисов. */
@@ -50,14 +47,12 @@ public class ArchiveController implements ArchiveApi {
     }
 
     /**
-     * Одноразовое скачивание результата. Отдельной операции в контракте недели 3
-     * нет: ссылка формируется ядром, а публичный маршрут шлюза добавляется вместе
-     * с UI архива. Токен привязан к автору задания.
+     * Одноразовое скачивание результата. Токен привязан к автору задания;
+     * срок и повторное скачивание проверяет доменный сервис.
      */
-    @GetMapping("/internal/v1/exports/{exportId}/download")
-    public ResponseEntity<Resource> download(@PathVariable("exportId") UUID exportId,
-                                             @RequestParam("token") String token) {
-        ExportService.Download download = exportService.download(exportId, token);
+    @Override
+    public ResponseEntity<Resource> downloadRequestsExport(UUID exportId, UUID token) {
+        ExportService.Download download = exportService.download(exportId, token.toString());
         return ResponseEntity.ok()
                 .contentType(MediaType.parseMediaType(download.contentType()))
                 .header(HttpHeaders.CONTENT_DISPOSITION,

@@ -2384,6 +2384,54 @@ paths:
           $ref: '#/components/responses/NotFoundError'
         '500':
           $ref: '#/components/responses/InternalError'
+  /internal/v1/exports/{exportId}/download:
+    get:
+      operationId: downloadRequestsExport
+      tags: [Archive]
+      summary: Скачать готовый файл экспорта
+      description: |
+        Одноразовая ссылка из `downloadUrl` задания: доступна только автору,
+        действует 24 часа и только до первого скачивания. Повторное скачивание
+        или истёкшая/чужая ссылка — `404`. Ответ — файл `text/csv` или
+        `application/pdf` с `Content-Disposition`.
+      parameters:
+        - name: exportId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: token
+          in: query
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Файл выгрузки
+          headers:
+            Content-Disposition:
+              description: Имя файла для скачивания
+              schema:
+                type: string
+          content:
+            text/csv:
+              schema:
+                type: string
+                format: binary
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/UnauthorizedError'
+        '403':
+          $ref: '#/components/responses/ForbiddenError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '500':
+          $ref: '#/components/responses/InternalError'
 components:
   securitySchemes:
     internalToken:
