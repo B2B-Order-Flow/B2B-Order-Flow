@@ -17,14 +17,12 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.data.domain.Page;
-import org.springframework.data.domain.PageRequest;
-import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Component;
 
 /**
@@ -53,49 +51,57 @@ public class CsvExportWriter {
         this.maxRows = maxRows;
     }
 
-    /** Пишет строки постранично и возвращает фактическое число строк (без заголовка). */
+    /**
+     * Пишет строки курсором и возвращает фактическое число строк (без заголовка).
+     * Имена компаний и менеджеров подгружаются пачками по {@link #PAGE_SIZE},
+     * но выборка из БД не буферизуется целиком.
+     */
     public int write(ExportJob job, CurrentUser user, Path file) {
         ArchiveFilter filter = ArchiveFilter.fromMap(job.getFilters());
         boolean clientView = user.activeRole().isClientRole();
-        int written = 0;
+        int[] written = {0};
+        List<Request> batch = new ArrayList<>(PAGE_SIZE);
         try (BufferedWriter writer = new BufferedWriter(
                 new OutputStreamWriter(Files.newOutputStream(file), StandardCharsets.UTF_8))) {
             writer.write('\uFEFF');
             writer.write(header(clientView));
             writer.newLine();
 
-            int page = 0;
-            while (true) {
-                Page<Request> chunk = archiveService.page(user, filter,
-                        PageRequest.of(page, PAGE_SIZE, Sort.by(Sort.Direction.DESC, "createdAt")
-                                .and(Sort.by(Sort.Direction.DESC, "id"))));
-                if (chunk.isEmpty()) {
-                    break;
-                }
+            archiveService.stream(user, filter, request -> {
                 // Данные могли измениться после постановки задания: лимит
                 // проверяем ещё раз по фактически выгружаемым строкам.
-                if (written + chunk.getNumberOfElements() > maxRows) {
+                if (written[0] >= maxRows) {
                     throw new ApiException(ErrorCode.EXPORT_TOO_LARGE,
                             "Фильтры слишком широкие: строк больше лимита " + maxRows);
                 }
-                Map<UUID, String> companyNames = companyNames(chunk.getContent());
-                Map<UUID, String> managerNames = clientView
-                        ? Map.of()
-                        : managerNames(chunk.getContent());
-                for (Request request : chunk) {
-                    writer.write(row(request, companyNames, managerNames, clientView));
-                    writer.newLine();
+                written[0]++;
+                batch.add(request);
+                if (batch.size() == PAGE_SIZE) {
+                    try {
+                        flush(batch, writer, clientView);
+                    } catch (IOException ex) {
+                        throw new UncheckedIOException("Не удалось записать CSV-выгрузку", ex);
+                    }
+                    batch.clear();
                 }
-                written += chunk.getNumberOfElements();
-                if (!chunk.hasNext()) {
-                    break;
-                }
-                page++;
+            });
+            if (!batch.isEmpty()) {
+                flush(batch, writer, clientView);
             }
         } catch (IOException ex) {
             throw new UncheckedIOException("Не удалось записать CSV-выгрузку", ex);
         }
-        return written;
+        return written[0];
+    }
+
+    private void flush(List<Request> requests, BufferedWriter writer, boolean clientView)
+            throws IOException {
+        Map<UUID, String> companyNames = companyNames(requests);
+        Map<UUID, String> managerNames = clientView ? Map.of() : managerNames(requests);
+        for (Request request : requests) {
+            writer.write(row(request, companyNames, managerNames, clientView));
+            writer.newLine();
+        }
     }
 
     private static String header(boolean clientView) {

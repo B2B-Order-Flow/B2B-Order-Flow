@@ -24,6 +24,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Consumer;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -51,15 +52,18 @@ public class ArchiveService {
     private final RequestAccessPolicy accessPolicy;
     private final RequestViewFactory viewFactory;
     private final CurrentUserProvider currentUserProvider;
+    private final ArchiveCursorReader cursorReader;
 
     public ArchiveService(RequestRepository requestRepository,
                           RequestAccessPolicy accessPolicy,
                           RequestViewFactory viewFactory,
-                          CurrentUserProvider currentUserProvider) {
+                          CurrentUserProvider currentUserProvider,
+                          ArchiveCursorReader cursorReader) {
         this.requestRepository = requestRepository;
         this.accessPolicy = accessPolicy;
         this.viewFactory = viewFactory;
         this.currentUserProvider = currentUserProvider;
+        this.cursorReader = cursorReader;
     }
 
     @Transactional(readOnly = true)
@@ -89,10 +93,11 @@ public class ArchiveService {
         return requestRepository.count(specification(actor, filter));
     }
 
+    /** CSV-выгрузка: те же фильтры и доступ, но чтение курсором без PageRequest. */
     @Transactional(readOnly = true)
-    public Page<Request> page(CurrentUser actor, ArchiveFilter filter, Pageable pageable) {
+    public void stream(CurrentUser actor, ArchiveFilter filter, Consumer<Request> consumer) {
         requireArchiveRole(actor);
-        return requestRepository.findAll(specification(actor, filter), pageable);
+        cursorReader.stream(specification(actor, filter), consumer);
     }
 
     public void requireArchiveRole(CurrentUser actor) {
