@@ -1,11 +1,13 @@
 package com.b2borderflow.core.config;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 
 import com.b2borderflow.core.archive.ExportScheduler;
+import com.b2borderflow.core.sla.SlaMonitor;
 import com.b2borderflow.core.sla.SlaScheduler;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -33,8 +35,9 @@ class SchedulingConfigTest {
                 }
             });
             assertThat(exportStarted.await(2, TimeUnit.SECONDS)).isTrue();
-            Future<Boolean> slaTask = sla.submit(() -> true);
-            assertThat(slaTask.get(2, TimeUnit.SECONDS)).isTrue();
+            SlaMonitor monitor = mock(SlaMonitor.class);
+            sla.submit(new SlaScheduler(monitor)::run).get(2, TimeUnit.SECONDS);
+            verify(monitor).processDueTimers();
         } finally {
             release.countDown();
             sla.shutdown();
