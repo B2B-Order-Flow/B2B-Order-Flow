@@ -201,6 +201,85 @@ class ArchiveExportIntegrationTest extends WeekThreeApiSupport {
     }
 
     @Test
+    void archiveAndCsvWithoutStatusFilterIncludeOnlyCompletedRequests() {
+        Flow flow = bootstrapWithManager("LARGE");
+        String activeNumber = (String) card(flow).body().get("number");
+        UUID companyId = jdbc.queryForObject("select company_id from request where id = ?",
+                UUID.class, flow.requestId());
+        UUID clientId = jdbc.queryForObject("select created_by from request where id = ?",
+                UUID.class, flow.requestId());
+        insertClosedRequest(companyId, "REQ-2026-900301", clientId, "LARGE", "2026-11-15");
+        UUID rejectedId = insertClosedRequest(companyId, "REQ-2026-900302", clientId,
+                "LARGE", "2026-11-16");
+        UUID cancelledId = insertClosedRequest(companyId, "REQ-2026-900303", clientId,
+                "LARGE", "2026-11-17");
+        jdbc.update("update request set status = 'REJECTED' where id = ?", rejectedId);
+        jdbc.update("update request set status = 'CANCELLED' where id = ?", cancelledId);
+
+        ApiResponse archive = get("/internal/v1/archive/requests?size=100",
+                flow.clientToken(), Role.CLIENT_OWNER);
+        assertStatus(archive, 200);
+        assertThat(numbers(content(archive)))
+                .contains("REQ-2026-900301", "REQ-2026-900302", "REQ-2026-900303")
+                .doesNotContain(activeNumber);
+
+        ApiResponse created = post("/internal/v1/exports/requests",
+                flow.clientToken(), Role.CLIENT_OWNER,
+                Map.of("format", "CSV", "filters", Map.of()));
+        assertStatus(created, 202);
+        UUID exportId = UUID.fromString((String) created.body().get("id"));
+        exportProcessor.processQueued();
+
+        ApiResponse ready = get("/internal/v1/exports/" + exportId,
+                flow.clientToken(), Role.CLIENT_OWNER);
+        assertStatus(ready, 200);
+        assertThat(ready.body().get("status")).isEqualTo("READY");
+        assertThat(number(ready.body().get("rowCount"))).isEqualTo(3);
+        RawResponse file = download((String) ready.body().get("downloadUrl"),
+                flow.clientToken(), Role.CLIENT_OWNER);
+        assertThat(file.status()).isEqualTo(200);
+        String csv = new String(file.body(), StandardCharsets.UTF_8);
+        List<String> csvNumbers = csv.substring(1).lines().skip(1)
+                .map(line -> line.split(";", 2)[0])
+                .toList();
+        assertThat(csvNumbers).containsExactlyInAnyOrder(
+                        "REQ-2026-900301", "REQ-2026-900302", "REQ-2026-900303")
+                .doesNotContain(activeNumber);
+    }
+
+    @Test
+    void csvEscapesFormulaLikeUserFieldsAsText() {
+        Flow flow = bootstrapWithManager("LARGE");
+        UUID companyId = jdbc.queryForObject("select company_id from request where id = ?",
+                UUID.class, flow.requestId());
+        UUID clientId = jdbc.queryForObject("select created_by from request where id = ?",
+                UUID.class, flow.requestId());
+        UUID requestId = insertClosedRequest(companyId, "REQ-2026-900401", clientId,
+                "LARGE", "2026-11-15");
+        jdbc.update("update request set address = ? where id = ?", "=1+1", requestId);
+
+        ApiResponse created = post("/internal/v1/exports/requests",
+                flow.clientToken(), Role.CLIENT_OWNER,
+                Map.of("format", "CSV", "filters", Map.of("status", List.of("CLOSED"))));
+        assertStatus(created, 202);
+        UUID exportId = UUID.fromString((String) created.body().get("id"));
+        exportProcessor.processQueued();
+
+        ApiResponse ready = get("/internal/v1/exports/" + exportId,
+                flow.clientToken(), Role.CLIENT_OWNER);
+        assertStatus(ready, 200);
+        assertThat(ready.body().get("status")).isEqualTo("READY");
+        RawResponse file = download((String) ready.body().get("downloadUrl"),
+                flow.clientToken(), Role.CLIENT_OWNER);
+        assertThat(file.status()).isEqualTo(200);
+        String csv = new String(file.body(), StandardCharsets.UTF_8);
+        List<String> lines = csv.substring(1).lines().toList();
+        assertThat(lines).hasSize(2);
+        String[] cells = lines.get(1).split(";", -1);
+        assertThat(cells[3]).isEqualTo("'=1+1");
+    }
+
+    @Test
     void pdfExportBuildsDossierWithCyrillicText() throws Exception {
         Flow flow = bootstrapWithManager("LARGE");
         String number = (String) card(flow).body().get("number");

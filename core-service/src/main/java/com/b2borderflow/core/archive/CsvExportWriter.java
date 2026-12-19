@@ -178,9 +178,26 @@ public class CsvExportWriter {
         if (value.isEmpty()) {
             return "";
         }
-        if (value.indexOf(SEPARATOR.charAt(0)) >= 0 || value.indexOf('"') >= 0
-                || value.indexOf('\n') >= 0 || value.indexOf('\r') >= 0) {
-            return '"' + value.replace("\"", "\"\"") + '"';
+        String safe = excelText(value);
+        if (safe.indexOf(SEPARATOR.charAt(0)) >= 0 || safe.indexOf('"') >= 0
+                || safe.indexOf('\n') >= 0 || safe.indexOf('\r') >= 0) {
+            return '"' + safe.replace("\"", "\"\"") + '"';
+        }
+        return safe;
+    }
+
+    /**
+     * Excel воспринимает начало ячейки с =, +, - или @ как формулу.
+     * Ведущий апостроф заставляет Excel открыть пользовательское поле как текст.
+     */
+    private static String excelText(String value) {
+        char first = value.charAt(0);
+        if (first == '\t' || first == '\r' || first == '\n') {
+            return "'" + value;
+        }
+        String stripped = value.stripLeading();
+        if (!stripped.isEmpty() && "=+-@".indexOf(stripped.charAt(0)) >= 0) {
+            return "'" + value;
         }
         return value;
     }

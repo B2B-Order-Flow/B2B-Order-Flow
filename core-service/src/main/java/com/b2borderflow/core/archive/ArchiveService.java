@@ -34,9 +34,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * Поиск по архиву: те же заявки, что и в списке, включая закрытые. Отдельного
- * хранилища нет, поэтому политика доступа, фильтры и сортировка — общие
- * (docs/system/archive-export.md, 1 и 4).
+ * Поиск по архиву: без фильтра по статусу доступны только завершённые заявки.
+ * Отдельного хранилища нет, поэтому политика доступа, фильтры и сортировка —
+ * общие (docs/system/archive-export.md, 1 и 4).
  */
 @Service
 public class ArchiveService {
@@ -47,6 +47,10 @@ public class ArchiveService {
 
     private static final Set<String> SORT_FIELDS = Set.of(
             "createdAt", "submittedAt", "closedAt", "number", "capex", "duration");
+
+    /** Завершённые статусы: без явного фильтра архив отдаёт только их. */
+    private static final Set<RequestStatus> COMPLETED_STATUSES = Set.of(
+            RequestStatus.CLOSED, RequestStatus.REJECTED, RequestStatus.CANCELLED);
 
     private final RequestRepository requestRepository;
     private final RequestAccessPolicy accessPolicy;
@@ -110,6 +114,8 @@ public class ArchiveService {
             List<Predicate> predicates = new ArrayList<>();
             if (!filter.statuses().isEmpty()) {
                 predicates.add(root.get("status").in(filter.statuses()));
+            } else {
+                predicates.add(root.get("status").in(COMPLETED_STATUSES));
             }
             if (!filter.segments().isEmpty()) {
                 predicates.add(root.get("segment").in(filter.segments()));
