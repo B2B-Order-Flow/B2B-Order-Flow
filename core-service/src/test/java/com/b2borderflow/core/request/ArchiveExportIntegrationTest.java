@@ -428,6 +428,15 @@ class ArchiveExportIntegrationTest extends WeekThreeApiSupport {
                     to_status)
                 values ('APPROVAL_DECIDED', 'STAGE', ?, ?, ?, 'DONE')
                 """, UUID.randomUUID(), flow.requestId(), companyId);
+        // Служебные действия тоже пишутся с entityType = REQUEST, но клиенту не видны.
+        jdbc.update("""
+                insert into audit_log (action, entity_type, entity_id, request_id, company_id)
+                values ('ROUTE_REBUILT', 'REQUEST', ?, ?, ?)
+                """, flow.requestId(), flow.requestId(), companyId);
+        jdbc.update("""
+                insert into audit_log (action, entity_type, entity_id, request_id, company_id)
+                values ('ACCESS_DENIED', 'REQUEST', ?, ?, ?)
+                """, flow.requestId(), flow.requestId(), companyId);
 
         ApiResponse created = post("/internal/v1/exports/requests",
                 flow.clientToken(), Role.CLIENT_OWNER,
@@ -448,7 +457,8 @@ class ArchiveExportIntegrationTest extends WeekThreeApiSupport {
             assertThat(text).contains("История");
             assertThat(text).contains("REQUEST_CREATED", "REQUEST_SUBMITTED",
                     "REQUEST_STATUS_CHANGED");
-            assertThat(text).doesNotContain("SLA_WARNING_SENT", "APPROVAL_DECIDED");
+            assertThat(text).doesNotContain("SLA_WARNING_SENT", "APPROVAL_DECIDED",
+                    "ROUTE_REBUILT", "ACCESS_DENIED");
             assertThat(text).doesNotContain(secret);
             assertThat(text).doesNotContain("Анна Смирнова");
             assertThat(text).doesNotContain("SLA");

@@ -4,6 +4,7 @@ import com.b2borderflow.core.approval.ApprovalDecision;
 import com.b2borderflow.core.approval.ApprovalDecisionRepository;
 import com.b2borderflow.core.audit.AuditLog;
 import com.b2borderflow.core.audit.AuditLogRepository;
+import com.b2borderflow.core.audit.ClientHistoryVisibility;
 import com.b2borderflow.core.cancellation.CancellationRequest;
 import com.b2borderflow.core.cancellation.CancellationRequestRepository;
 import com.b2borderflow.core.company.Company;
@@ -110,7 +111,7 @@ public class PdfDossierWriter {
                 auditRepository.findByRequestIdOrderByCreatedAtAsc(request.getId(), Pageable.unpaged())
                         .getContent();
         if (clientView) {
-            history = history.stream().filter(PdfDossierWriter::clientVisibleEvent).toList();
+            history = history.stream().filter(ClientHistoryVisibility::isVisible).toList();
         }
         List<SlaTimer> timers = clientView
                 ? List.of()
@@ -292,14 +293,6 @@ public class PdfDossierWriter {
             throw new IllegalStateException("Не удалось сформировать PDF-досье", ex);
         }
         return 1;
-    }
-
-    /**
-     * Клиентская история — только события самой заявки. Этапы согласований,
-     * SLA-таймеры и служебные экспортные записи остаются внутренними.
-     */
-    private static boolean clientVisibleEvent(AuditLog entry) {
-        return "REQUEST".equals(entry.getEntityType());
     }
 
     private Map<UUID, String> userNames(List<RequestStage> stages, List<ApprovalDecision> decisions,
