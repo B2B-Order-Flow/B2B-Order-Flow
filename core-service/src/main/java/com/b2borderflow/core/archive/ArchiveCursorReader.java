@@ -16,6 +16,8 @@ import org.springframework.stereotype.Component;
 /**
  * Курсорное чтение заявок для CSV-выгрузки (docs/system/nfr.md, раздел 4):
  * выборка не загружается целиком в память, строки читаются потоком с fetchSize.
+ * Запрашивается DTO-проекция, поэтому Hibernate не удерживает сущности Request
+ * в persistence context до конца транзакции.
  */
 @Component
 public class ArchiveCursorReader {
@@ -28,19 +30,37 @@ public class ArchiveCursorReader {
         this.entityManager = entityManager;
     }
 
-    public void stream(Specification<Request> specification, Consumer<Request> consumer) {
+    public void stream(Specification<Request> specification,
+                       Consumer<RequestExportRow> consumer) {
         CriteriaBuilder cb = entityManager.getCriteriaBuilder();
-        CriteriaQuery<Request> query = cb.createQuery(Request.class);
+        CriteriaQuery<RequestExportRow> query = cb.createQuery(RequestExportRow.class);
         Root<Request> root = query.from(Request.class);
-        query.select(root)
+        query.select(cb.construct(RequestExportRow.class,
+                        root.get("id"),
+                        root.get("number"),
+                        root.get("status"),
+                        root.get("companyId"),
+                        root.get("address"),
+                        root.get("requestClass"),
+                        root.get("segment"),
+                        root.get("techResult"),
+                        root.get("commitmentLevel"),
+                        root.get("createdAt"),
+                        root.get("submittedAt"),
+                        root.get("closedAt"),
+                        root.get("desiredDate"),
+                        root.get("requestedSpeedMbps"),
+                        root.get("contractNumber"),
+                        root.get("capex"),
+                        root.get("managerId")))
                 .where(specification.toPredicate(root, query, cb))
                 .orderBy(cb.desc(root.<OffsetDateTime>get("createdAt")),
                         cb.desc(root.<UUID>get("id")));
 
-        TypedQuery<Request> typedQuery = entityManager.createQuery(query);
+        TypedQuery<RequestExportRow> typedQuery = entityManager.createQuery(query);
         typedQuery.setHint("org.hibernate.fetchSize", FETCH_SIZE);
         typedQuery.setHint("org.hibernate.readOnly", true);
-        try (Stream<Request> results = typedQuery.getResultStream()) {
+        try (Stream<RequestExportRow> results = typedQuery.getResultStream()) {
             results.forEach(consumer);
         }
     }

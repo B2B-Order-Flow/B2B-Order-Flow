@@ -4,7 +4,6 @@ import com.b2borderflow.core.company.Company;
 import com.b2borderflow.core.company.CompanyRepository;
 import com.b2borderflow.core.error.ApiException;
 import com.b2borderflow.core.error.ErrorCode;
-import com.b2borderflow.core.request.Request;
 import com.b2borderflow.core.security.CurrentUser;
 import com.b2borderflow.core.user.AppUser;
 import com.b2borderflow.core.user.AppUserRepository;
@@ -60,7 +59,7 @@ public class CsvExportWriter {
         ArchiveFilter filter = ArchiveFilter.fromMap(job.getFilters());
         boolean clientView = user.activeRole().isClientRole();
         int[] written = {0};
-        List<Request> batch = new ArrayList<>(PAGE_SIZE);
+        List<RequestExportRow> batch = new ArrayList<>(PAGE_SIZE);
         try (BufferedWriter writer = new BufferedWriter(
                 new OutputStreamWriter(Files.newOutputStream(file), StandardCharsets.UTF_8))) {
             writer.write('\uFEFF');
@@ -94,11 +93,11 @@ public class CsvExportWriter {
         return written[0];
     }
 
-    private void flush(List<Request> requests, BufferedWriter writer, boolean clientView)
+    private void flush(List<RequestExportRow> requests, BufferedWriter writer, boolean clientView)
             throws IOException {
         Map<UUID, String> companyNames = companyNames(requests);
         Map<UUID, String> managerNames = clientView ? Map.of() : managerNames(requests);
-        for (Request request : requests) {
+        for (RequestExportRow request : requests) {
             writer.write(row(request, companyNames, managerNames, clientView));
             writer.newLine();
         }
@@ -115,32 +114,32 @@ public class CsvExportWriter {
         return String.join(SEPARATOR, columns);
     }
 
-    private static String row(Request request, Map<UUID, String> companyNames,
+    private static String row(RequestExportRow request, Map<UUID, String> companyNames,
                               Map<UUID, String> managerNames, boolean clientView) {
         List<String> values = new java.util.ArrayList<>(List.of(
-                text(request.getNumber()),
-                text(request.getStatus()),
-                text(companyNames.get(request.getCompanyId())),
-                text(request.getAddress()),
-                text(request.getRequestClass()),
-                text(request.getSegment()),
-                text(request.getTechResult()),
-                text(request.getCommitmentLevel()),
-                text(request.getCreatedAt()),
-                text(request.getSubmittedAt()),
-                text(request.getClosedAt()),
-                text(request.getDesiredDate()),
-                text(request.getRequestedSpeedMbps()),
-                text(request.getContractNumber()),
-                money(request.getCapex())));
+                text(request.number()),
+                text(request.status()),
+                text(companyNames.get(request.companyId())),
+                text(request.address()),
+                text(request.requestClass()),
+                text(request.segment()),
+                text(request.techResult()),
+                text(request.commitmentLevel()),
+                text(request.createdAt()),
+                text(request.submittedAt()),
+                text(request.closedAt()),
+                text(request.desiredDate()),
+                text(request.requestedSpeedMbps()),
+                text(request.contractNumber()),
+                money(request.capex())));
         if (!clientView) {
-            values.add(text(managerNames.get(request.getManagerId())));
+            values.add(text(managerNames.get(request.managerId())));
         }
         return values.stream().map(CsvExportWriter::escape).collect(java.util.stream.Collectors.joining(SEPARATOR));
     }
 
-    private Map<UUID, String> companyNames(List<Request> requests) {
-        List<UUID> ids = requests.stream().map(Request::getCompanyId).distinct().toList();
+    private Map<UUID, String> companyNames(List<RequestExportRow> requests) {
+        List<UUID> ids = requests.stream().map(RequestExportRow::companyId).distinct().toList();
         Map<UUID, String> names = new HashMap<>();
         for (Company company : companyRepository.findAllById(ids)) {
             names.put(company.getId(), company.getName());
@@ -148,9 +147,9 @@ public class CsvExportWriter {
         return names;
     }
 
-    private Map<UUID, String> managerNames(List<Request> requests) {
+    private Map<UUID, String> managerNames(List<RequestExportRow> requests) {
         List<UUID> ids = requests.stream()
-                .map(Request::getManagerId)
+                .map(RequestExportRow::managerId)
                 .filter(java.util.Objects::nonNull)
                 .distinct()
                 .toList();

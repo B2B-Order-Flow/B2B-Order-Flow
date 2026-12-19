@@ -95,7 +95,7 @@ public class ArchiveService {
 
     /** CSV-выгрузка: те же фильтры и доступ, но чтение курсором без PageRequest. */
     @Transactional(readOnly = true)
-    public void stream(CurrentUser actor, ArchiveFilter filter, Consumer<Request> consumer) {
+    public void stream(CurrentUser actor, ArchiveFilter filter, Consumer<RequestExportRow> consumer) {
         requireArchiveRole(actor);
         cursorReader.stream(specification(actor, filter), consumer);
     }
