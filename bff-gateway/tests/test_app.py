@@ -441,3 +441,97 @@ async def test_archive_repeated_filters_are_forwarded_to_core():
     assert sorted(parse_qsl(captured[0].url.query.decode())) == sorted(
         [("status", "CLOSED"), ("status", "REJECTED"), ("segment", "SMB"), ("segment", "LARGE")]
     )
+
+
+@pytest.mark.asyncio
+async def test_export_status_rewrites_download_url_to_public_route():
+    export_id = "00000000-0000-0000-0000-000000000111"
+    token = "11111111-1111-1111-1111-111111111111"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == f"/internal/v1/exports/{export_id}"
+        return httpx.Response(
+            200,
+            json={
+                "id": export_id,
+                "format": "CSV",
+                "status": "READY",
+                "downloadUrl": f"/internal/v1/exports/{export_id}/download?token={token}",
+            },
+        )
+
+    async def override() -> CoreClient:
+        return CoreClient(
+            Settings(core_url="http://core.test", internal_token="test-token"),
+            transport=httpx.MockTransport(handler),
+        )
+
+    app.dependency_overrides[get_core_client] = override
+    try:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as api:
+            response = await api.get(f"/api/v1/exports/{export_id}")
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 200
+    assert response.json()["downloadUrl"] == f"/api/v1/exports/{export_id}/download?token={token}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("content_type", "filename", "body"),
+    [
+        ("text/csv; charset=UTF-8", "export.csv", "\ufeffnumber;status\nREQ-1;CLOSED\n".encode()),
+        ("application/pdf", "export.pdf", b"%PDF-1.4\nfake-pdf"),
+    ],
+)
+async def test_export_download_proxies_file_and_headers(content_type, filename, body):
+    export_id = "00000000-0000-0000-0000-000000000222"
+    token = "22222222-2222-2222-2222-222222222222"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.method == "GET"
+        assert request.url.path == f"/internal/v1/exports/{export_id}/download"
+        assert request.url.params["token"] == token
+        assert request.headers["x-internal-token"] == "test-token"
+        assert request.headers["authorization"] == "Bearer test-jwt"
+        assert request.headers["x-active-role"] == "CLIENT_OWNER"
+        return httpx.Response(
+            200,
+            content=body,
+            headers={
+                "content-type": content_type,
+                "content-disposition": f'attachment; filename="{filename}"',
+                "cache-control": "no-store",
+            },
+        )
+
+    async def override() -> CoreClient:
+        return CoreClient(
+            Settings(core_url="http://core.test", internal_token="test-token"),
+            transport=httpx.MockTransport(handler),
+        )
+
+    app.dependency_overrides[get_core_client] = override
+    try:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as api:
+            response = await api.get(
+                f"/api/v1/exports/{export_id}/download?token={token}",
+                headers={
+                    "Authorization": "Bearer test-jwt",
+                    "X-Active-Role": "CLIENT_OWNER",
+                },
+            )
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 200
+    assert response.content == body
+    assert response.headers["content-disposition"] == f'attachment; filename="{filename}"'
+    assert response.headers["cache-control"] == "no-store"
+    if filename.endswith(".csv"):
+        assert response.headers["content-type"].startswith("text/csv")
+    else:
+        assert response.headers["content-type"].startswith("application/pdf")
