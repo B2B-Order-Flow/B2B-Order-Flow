@@ -17,3 +17,7 @@ app:
   sla:
     # В интеграционных тестах планировщик не должен срабатывать сам: его вызывает тест.
     scheduler-enabled: false
+  exports:
+    # Очередь выгрузок разбирает тест: результат проверяется без ожидания таймера.
+    scheduler-enabled: false
+    directory: ${java.io.tmpdir}/b2b-orderflow-export-tests

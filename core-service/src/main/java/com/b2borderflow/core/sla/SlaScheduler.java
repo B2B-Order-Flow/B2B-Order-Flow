@@ -19,7 +19,8 @@ public class SlaScheduler {
         this.monitor = monitor;
     }
 
-    @Scheduled(fixedDelayString = "${app.sla.scheduler-delay-ms:60000}")
+    @Scheduled(scheduler = "slaTaskScheduler",
+            fixedDelayString = "${app.sla.scheduler-delay-ms:60000}")
     public void run() {
         monitor.processDueTimers();
     }
