@@ -440,10 +440,14 @@ paths:
     get:
       operationId: listArchivedRequests
       security: [{bearerAuth: []}]
+      description: |
+        Без фильтра `status` возвращаются только доступные завершённые заявки
+        (`CLOSED`, `REJECTED`, `CANCELLED`). Явный фильтр выбирает указанные статусы.
       parameters:
         - name: status
           in: query
           required: false
+          description: Повторяемый фильтр по статусу заявки.
           style: form
           explode: true
           schema: {type: array, items: {$ref: '#/components/schemas/RequestStatus'}}
@@ -463,6 +467,10 @@ paths:
     post:
       operationId: createRequestsExport
       security: [{bearerAuth: []}]
+      description: |
+        Для `CSV` без `filters.status` или с пустым массивом статусов выгружаются
+        только доступные завершённые заявки (`CLOSED`, `REJECTED`, `CANCELLED`).
+        Непустой `filters.status` выбирает указанные статусы. Для `PDF` указывается `requestId`.
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/ExportCommand'}}}}
       responses: {'202': {description: Export started}}
   /api/v1/exports/{exportId}:
@@ -630,7 +638,22 @@ components:
       additionalProperties: false
       properties:
         format: {type: string, enum: [CSV]}
-        filters: {type: object, additionalProperties: true}
+        filters: {$ref: '#/components/schemas/CsvExportFilters'}
+    CsvExportFilters:
+      type: object
+      additionalProperties: false
+      properties:
+        q: {type: string}
+        companyId: {type: string, format: uuid}
+        status:
+          type: array
+          description: Если массив пуст или отсутствует, используются CLOSED, REJECTED и CANCELLED.
+          items: {$ref: '#/components/schemas/RequestStatus'}
+        segment:
+          type: array
+          items: {type: string, enum: [SMB, LARGE, STRATEGIC]}
+        closedFrom: {type: string, format: date}
+        closedTo: {type: string, format: date}
     PdfExportCommand:
       type: object
       required: [format, requestId]
