@@ -55,6 +55,101 @@ function setup(extra: Parameters<typeof mockApi>[0] = {}, client = false) {
 }
 
 describe('Архив и экспорт', () => {
+  it('исправляет устаревший номер страницы, сохраняет фильтры и выгружает всю выборку', async () => {
+    const user = userEvent.setup();
+    const pages: number[] = [];
+    const create = vi.fn(() => jsonResponse(202, ready));
+    setup({
+      'GET /archive/requests': (url) => {
+        const number = Number(url.searchParams.get('page'));
+        pages.push(number);
+        return jsonResponse(200, {
+          content: number === 1 ? [row] : [],
+          page: { number, size: 20, totalElements: 21, totalPages: 2 },
+        });
+      },
+      'POST /exports/requests': create,
+    });
+    const { router } = renderApp('/archive?status=CLOSED&segment=SMB&closedFrom=2026-11-01&page=8');
+    await screen.findByText(row.number);
+    expect(pages).toEqual([8, 1]);
+    expect(new URLSearchParams(router.state.location.search).get('page')).toBe('1');
+    expect(screen.getByText(texts.requests.prev)).toBeEnabled();
+    expect(screen.getByText(texts.requests.next)).toBeDisabled();
+    await user.click(screen.getByTestId('export-csv'));
+    await waitFor(() =>
+      expect(create).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          body: JSON.stringify({
+            format: 'CSV',
+            filters: { status: ['CLOSED'], segment: ['SMB'], closedFrom: '2026-11-01' },
+          }),
+        }),
+      ),
+    );
+  });
+  it('возвращается на первую страницу, если после фильтрации осталась только она', async () => {
+    setup({
+      'GET /archive/requests': (url) =>
+        jsonResponse(200, {
+          content: Number(url.searchParams.get('page')) === 0 ? [row] : [],
+          page: { number: Number(url.searchParams.get('page')), size: 20, totalElements: 1, totalPages: 1 },
+        }),
+    });
+    const { router } = renderApp('/archive?status=CLOSED&page=2');
+    await screen.findByText(row.number);
+    expect(router.state.location.search).toBe('?status=CLOSED');
+    expect(screen.getByTestId('export-csv')).toBeEnabled();
+  });
+  it('не разрешает CSV для пустой выборки', async () => {
+    setup({ 'GET /archive/requests': () => jsonResponse(200, page([])) });
+    renderApp('/archive');
+    await screen.findByText(t.empty);
+    expect(screen.getByTestId('export-csv')).toBeDisabled();
+  });
+  it.each(['FAILED', 'EXPIRED', 'READY'])(
+    'без параметров запуска предлагает новую выгрузку из архива (%s)',
+    async (status) => {
+      const user = userEvent.setup();
+      const create = vi.fn(() => jsonResponse(202, ready));
+      setup({
+        'GET /exports/job-1': () => jsonResponse(200, { ...ready, status, downloadUrl: null }),
+        'POST /exports/requests': create,
+      });
+      renderApp('/exports/job-1');
+      await user.click(await screen.findByRole('button', { name: 'Начать новую выгрузку' }));
+      expect(await screen.findByTestId('archive-page')).toBeVisible();
+      expect(create).not.toHaveBeenCalled();
+    },
+  );
+  it('после обновления страницы PDF без кэша сохраняется переход к заявке', async () => {
+    setup({
+      'GET /exports/job-1': () => jsonResponse(200, { ...ready, status: 'FAILED', format: 'PDF', downloadUrl: null }),
+    });
+    renderApp('/exports/job-1?requestId=r-1');
+    await userEvent.click(await screen.findByRole('button', { name: 'Начать новую выгрузку' }));
+    expect(await screen.findByTestId('request-card-number')).toHaveTextContent(row.number);
+  });
+  it('по уведомлению об истёкшем PDF можно вернуться к исходной заявке без кэша', async () => {
+    const user = userEvent.setup();
+    const note = {
+      id: 'n-1',
+      eventType: 'EXPORT_READY',
+      requestId: row.id,
+      payload: { exportId: ready.id },
+      createdAt: row.createdAt,
+    };
+    setup({
+      'GET /notifications': () => jsonResponse(200, page([note])),
+      'POST /notifications/n-1/read': () => jsonResponse(204),
+      'GET /exports/job-1': () => jsonResponse(200, { ...ready, status: 'EXPIRED', format: 'PDF', downloadUrl: null }),
+    });
+    renderApp('/notifications');
+    await user.click(await screen.findByText('Экспорт готов к скачиванию'));
+    await user.click(await screen.findByRole('button', { name: 'Начать новую выгрузку' }));
+    expect(await screen.findByTestId('request-card-number')).toHaveTextContent(row.number);
+  });
   it('обновляет состояние фоновой задачи до готовности без повторного запуска', async () => {
     const read = vi
       .fn()

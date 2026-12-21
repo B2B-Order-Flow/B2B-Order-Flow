@@ -1,7 +1,7 @@
 import Button from '@mui/material/Button';
 import Stack from '@mui/material/Stack';
 import { useQuery } from '@tanstack/react-query';
-import { useNavigate, useSearchParams } from 'react-router';
+import { Navigate, useNavigate, useSearchParams } from 'react-router';
 import { archiveApi, queryKeys } from '../../api/endpoints';
 import { ARCHIVE_STATUSES, ARCHIVE_SEGMENTS, type ArchiveFilters, type RequestView } from '../../api/types';
 import { StatusBadge } from '../../components/StatusBadge';
@@ -70,6 +70,15 @@ export function ArchivePage() {
       render: (r) => <Cell>{r.companyName ?? '—'}</Cell>,
     });
   const data = query.data;
+  const total = data?.page.totalElements ?? 0;
+  // Сохранённая ссылка может указывать за конец изменившейся выборки.
+  if (!invalid && query.isSuccess && total > 0 && page >= query.data.page.totalPages && page > 0) {
+    const last = Math.max(0, query.data.page.totalPages - 1);
+    const corrected = new URLSearchParams(params);
+    if (last) corrected.set('page', String(last));
+    else corrected.delete('page');
+    return <Navigate replace to={{ search: corrected.toString() }} />;
+  }
   const start = data ? data.page.number * data.page.size : 0;
   return (
     <Page testId="archive-page">
@@ -78,10 +87,7 @@ export function ArchivePage() {
           <PageTitle>{t.title}</PageTitle>
           <Muted>{t.subtitle}</Muted>
         </Stack>
-        <ExportButton
-          command={{ format: 'CSV', filters }}
-          disabled={invalid || !data?.content.length || query.isError}
-        />
+        <ExportButton command={{ format: 'CSV', filters }} disabled={invalid || total === 0 || query.isError} />
       </Stack>
       <Panel direction="row" sx={{ alignItems: 'flex-start' }}>
         <SelectField
@@ -129,7 +135,7 @@ export function ArchivePage() {
         <LoadingState />
       ) : query.isError ? (
         <ErrorState error={query.error} onRetry={() => void query.refetch()} />
-      ) : data?.content.length ? (
+      ) : data && total > 0 ? (
         <>
           <DataTable
             label={t.title}
@@ -141,9 +147,9 @@ export function ArchivePage() {
             onRowClick={(r) => void navigate('/requests/' + r.id, { state: { archiveSearch: params.toString() } })}
           />
           <Stack direction="row" sx={{ gap: '12px', alignItems: 'center' }}>
-            <Muted variant="caption">
-              {texts.requests.shown(start + 1, start + data.content.length, data.page.totalElements)}
-            </Muted>
+            {data.content.length > 0 && (
+              <Muted variant="caption">{texts.requests.shown(start + 1, start + data.content.length, total)}</Muted>
+            )}
             {data.page.totalPages > 1 && (
               <>
                 <Button disabled={!page} onClick={() => change('page')(page === 1 ? '' : String(page - 1))}>

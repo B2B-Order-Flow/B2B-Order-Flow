@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router';
 import { archiveApi, queryKeys } from '../../api/endpoints';
 import type { ExportCommand } from '../../api/types';
 import { useNotify } from '../../components/Notifier';
+import { exportPagePath } from '../../lib/exportPagePath';
 import { texts } from '../../texts/ru';
 
 export function ExportButton({
@@ -25,7 +26,7 @@ export function ExportButton({
       onSuccess: (job, body) => {
         // Параметры повтора живут только в кэше сессии. Сервер не возвращает их в статусе.
         client.setQueryData(queryKeys.exportCommand(job.id), body);
-        void navigate('/exports/' + job.id, { replace: restart });
+        void navigate(exportPagePath(job.id, body.format === 'PDF' ? body.requestId : undefined), { replace: restart });
       },
     });
   return (
