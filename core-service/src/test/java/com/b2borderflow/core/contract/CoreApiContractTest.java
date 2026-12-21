@@ -49,7 +49,8 @@ class CoreApiContractTest {
             Map.entry("/internal/v1/requests/{requestId}/from-rejected", new String[]{"post", "FollowUp"}),
             Map.entry("/internal/v1/archive/requests", new String[]{"get", "Archive"}),
             Map.entry("/internal/v1/exports/requests", new String[]{"post", "Archive"}),
-            Map.entry("/internal/v1/exports/{exportId}", new String[]{"get", "Archive"}));
+            Map.entry("/internal/v1/exports/{exportId}", new String[]{"get", "Archive"}),
+            Map.entry("/internal/v1/exports/{exportId}/download", new String[]{"get", "Archive"}));
 
     private static final Set<String> EXISTING_API_TAGS = Set.of(
             "Auth", "Companies", "Admin", "Requests", "Workflow",

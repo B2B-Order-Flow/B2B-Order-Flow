@@ -33,7 +33,7 @@ from .models import (
     TechResultCommand,
     UpdateRequestDataCommand,
 )
-from .proxy import proxy
+from .proxy import proxy, public_location
 from .websocket import WebSocketHub, websocket_session
 
 logger = logging.getLogger("bff-gateway")
@@ -506,7 +506,25 @@ async def create_requests_export(request: Request, client: CoreClient = Depends(
 
 @app.get("/api/v1/exports/{export_id}", operation_id="get_requests_export")
 async def get_requests_export(export_id: str, request: Request, client: CoreClient = Depends(get_core_client)):
-    return await proxy(request, client, "GET", f"/api/v1/exports/{export_id}")
+    response = await proxy(request, client, "GET", f"/api/v1/exports/{export_id}")
+    if response.status_code != 200:
+        return response
+    try:
+        payload = json.loads(response.body)
+    except (TypeError, ValueError):
+        return response
+    if isinstance(payload, dict) and isinstance(payload.get("downloadUrl"), str):
+        # Ядро отдаёт внутреннюю ссылку; наружу публикуем маршрут шлюза.
+        payload["downloadUrl"] = public_location(payload["downloadUrl"])
+    headers = {
+        key: value for key, value in response.headers.items() if key.lower() not in {"content-length", "content-type"}
+    }
+    return JSONResponse(payload, status_code=response.status_code, headers=headers)
+
+
+@app.get("/api/v1/exports/{export_id}/download", operation_id="download_requests_export")
+async def download_requests_export(export_id: str, request: Request, client: CoreClient = Depends(get_core_client)):
+    return await proxy(request, client, "GET", f"/api/v1/exports/{export_id}/download")
 
 
 @app.get("/api/v1/requests/{request_id}/sla", operation_id="request_sla")
