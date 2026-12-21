@@ -48,6 +48,7 @@ describe('главный экран и меню', () => {
       '/company': routeAccess.company,
       '/admin/companies': routeAccess.adminCompanies,
       '/requests': routeAccess.requests,
+      '/archive': routeAccess.archive,
       '/requests/new': routeAccess.requestForm,
       '/manager-queue': routeAccess.managerQueue,
       '/queue': routeAccess.queue,

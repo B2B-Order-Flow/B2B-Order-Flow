@@ -1,5 +1,7 @@
 import { createBrowserRouter, type RouteObject } from 'react-router';
 import { AppLayout } from '../components/layout/AppLayout';
+import { ArchivePage } from '../pages/archive/ArchivePage';
+import { ExportPage } from '../pages/archive/ExportPage';
 import { AdminCompaniesPage } from '../pages/AdminCompaniesPage';
 import { CompanyNewPage } from '../pages/CompanyNewPage';
 import { CompanyPage } from '../pages/CompanyPage';
@@ -28,6 +30,22 @@ export const routes: RouteObject[] = [
     ),
     children: [
       { index: true, element: <HomeRedirect /> },
+      {
+        path: 'archive',
+        element: (
+          <RoleRoute access={routeAccess.archive}>
+            <ArchivePage />
+          </RoleRoute>
+        ),
+      },
+      {
+        path: 'exports/:exportId',
+        element: (
+          <RoleRoute access={routeAccess.archive}>
+            <ExportPage />
+          </RoleRoute>
+        ),
+      },
       {
         path: 'company/new',
         element: (

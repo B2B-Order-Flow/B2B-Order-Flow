@@ -63,6 +63,7 @@ export interface MenuItem {
 /** Пункты меню активной роли (§3.2). */
 export function menuFor(role: Role | null): MenuItem[] {
   const m = texts.menu;
+  const archive = { path: '/archive', label: m.archive };
   switch (role) {
     case null:
       return [{ path: '/company/new', label: m.companyNew }];
@@ -71,15 +72,13 @@ export function menuFor(role: Role | null): MenuItem[] {
       return [
         { path: '/requests', label: m.requests },
         { path: '/requests/new', label: m.requestNew },
+        archive,
         { path: '/company', label: m.company },
       ];
     case 'CLIENT_ADMIN':
       return [{ path: '/company', label: m.company }];
     case 'SALES_MANAGER':
-      return [
-        { path: '/requests', label: m.myRequests },
-        { path: '/manager-queue', label: m.managerQueue },
-      ];
+      return [{ path: '/requests', label: m.myRequests }, archive, { path: '/manager-queue', label: m.managerQueue }];
     case 'TECH_SPECIALIST':
     case 'ENGINEER':
     case 'LAWYER':
@@ -93,12 +92,14 @@ export function menuFor(role: Role | null): MenuItem[] {
     case 'B2B_HEAD':
       return [
         { path: '/requests', label: m.requests },
+        archive,
         { path: '/my-tasks', label: m.myTasks },
         { path: '/queue', label: m.queue },
       ];
     case 'COORDINATOR':
       return [
         { path: '/requests', label: m.requests },
+        archive,
         { path: '/manager-queue', label: m.managerQueue },
         { path: '/queue', label: m.stageQueues },
       ];
@@ -118,6 +119,7 @@ export const routeAccess = {
   adminCompanies: ['ADMIN'],
   requests: NOT_ADMIN_OR_GUEST.filter((r) => r !== 'CLIENT_ADMIN'),
   requestForm: CLIENT_CREATORS,
+  archive: [...CLIENT_CREATORS, 'SALES_MANAGER', 'B2B_HEAD', 'COORDINATOR'],
   managerQueue: ['SALES_MANAGER', 'COORDINATOR'],
   queue: [...STAGE_EXECUTORS, 'COORDINATOR'],
   myTasks: STAGE_EXECUTORS,
