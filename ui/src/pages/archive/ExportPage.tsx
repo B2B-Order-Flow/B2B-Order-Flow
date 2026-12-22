@@ -89,7 +89,7 @@ function ExportResult({
   refresh: () => void;
 }) {
   const navigate = useNavigate();
-  const download = useMutation({ mutationFn: archiveApi.download, retry: false });
+  const download = useMutation({ mutationFn: archiveApi.download, onSuccess: saveFile, retry: false });
   const [elapsed, setElapsed] = useState(false);
   const expires = job.expiresAt ? Date.parse(job.expiresAt) : NaN;
   useEffect(() => {
@@ -147,7 +147,7 @@ function ExportResult({
             variant="contained"
             loading={download.isPending}
             data-testid="export-download"
-            onClick={() => download.mutate(job, { onSuccess: (file) => saveFile(file, job) })}
+            onClick={() => download.mutate(job)}
           >
             {t.download}
           </Button>

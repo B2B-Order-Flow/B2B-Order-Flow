@@ -166,6 +166,28 @@ describe('Архив и экспорт', () => {
     expect(read).toHaveBeenCalledTimes(2);
     expect(create).toHaveBeenCalledOnce();
   }, 8000);
+  it('сохраняет файл один раз после ухода со страницы во время скачивания', async () => {
+    const user = userEvent.setup();
+    let finish!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => {
+      finish = resolve;
+    });
+    const download = vi.fn(() => pending);
+    setup({ 'GET /exports/job-1/download': download });
+    const save = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:test');
+    renderApp('/exports/job-1');
+    await user.click(await screen.findByTestId('export-download'));
+    await waitFor(() => expect(download).toHaveBeenCalledOnce());
+    await user.click(screen.getByText(t.back));
+    await screen.findByTestId('archive-page');
+    expect(screen.queryByTestId('export-page')).toBeNull();
+    expect(save).not.toHaveBeenCalled();
+    finish(new Response('abc', { headers: { 'Content-Type': 'text/csv' } }));
+    await waitFor(() => expect(save).toHaveBeenCalledOnce());
+    expect(save.mock.contexts[0]).toMatchObject({ download: 'export-job-1.csv' });
+    expect(download).toHaveBeenCalledOnce();
+  });
   it('повторно использованная ссылка не скачивается автоматически', async () => {
     const download = vi.fn(() => jsonResponse(404, { code: 'NOT_FOUND' }));
     setup({ 'GET /exports/job-1/download': download });
