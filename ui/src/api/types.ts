@@ -202,6 +202,29 @@ export interface RequestView {
   warnings?: Warning[];
 }
 
+export const ARCHIVE_STATUSES = ['CLOSED', 'REJECTED', 'CANCELLED'] as const;
+export const ARCHIVE_SEGMENTS = ['SMB', 'LARGE', 'STRATEGIC'] as const;
+
+export interface ArchiveFilters {
+  status?: (typeof ARCHIVE_STATUSES)[number][];
+  segment?: (typeof ARCHIVE_SEGMENTS)[number][];
+  closedFrom?: string;
+  closedTo?: string;
+}
+
+export type ExportCommand = { format: 'CSV'; filters: ArchiveFilters } | { format: 'PDF'; requestId: string };
+
+export interface ExportJob {
+  id: string;
+  format: ExportCommand['format'];
+  status: 'QUEUED' | 'RUNNING' | 'READY' | 'FAILED' | 'EXPIRED';
+  rowCount?: number;
+  downloadUrl?: string | null;
+  expiresAt?: string;
+  errorCode?: string;
+  createdAt: string;
+}
+
 export interface RequestListQuery extends PageQuery {
   /** Один статус или несколько (ui-requirements.md §6.5: фильтр по нескольким статусам). */
   status?: RequestStatus | RequestStatus[];

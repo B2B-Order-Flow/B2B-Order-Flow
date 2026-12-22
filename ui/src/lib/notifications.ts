@@ -1,6 +1,7 @@
 import type { NotificationView } from '../api/types';
 import { texts } from '../texts/ru';
 import { formatDuration } from './sla';
+import { exportPagePath } from './exportPagePath';
 
 const t = texts.notifications;
 
@@ -48,8 +49,10 @@ export function canReadAll(unreadCount: number, items: NotificationView[] = []):
   return unreadCount > 0 || items.some((item) => !item.readAt);
 }
 
-/** Куда ведёт клик (notifications.md, разделы 4 и 4.6). У экспорта экрана пока нет. */
+/** Куда ведёт клик (notifications.md, разделы 4 и 4.6). */
 export function notificationTarget(item: NotificationView): string | null {
+  if (item.eventType === 'EXPORT_READY')
+    return item.payload?.exportId ? exportPagePath(item.payload.exportId, item.requestId) : null;
   if (item.requestId) return `/requests/${item.requestId}`;
   // Получатель отказа — владелец: /company/new открыт только пользователю без роли, причина показана на /company
   if (item.eventType === 'COMPANY_CONFIRMED' || item.eventType === 'COMPANY_REJECTED') return '/company';

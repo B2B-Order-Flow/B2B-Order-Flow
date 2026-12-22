@@ -8,7 +8,9 @@ import Stack from '@mui/material/Stack';
 import Typography from '@mui/material/Typography';
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
-import { useNavigate } from 'react-router';
+import { useLocation, useNavigate } from 'react-router';
+import { ExportButton } from '../archive/ExportButton';
+import { ARCHIVE_STATUSES } from '../../api/types';
 import { queryKeys, requestsApi, usersApi } from '../../api/endpoints';
 import { errorMessage } from '../../api/errors';
 import type { RequestView } from '../../api/types';
@@ -19,7 +21,7 @@ import { KeyValueGrid } from '../../components/ui/Panel';
 import { Notice } from '../../components/ui/Notice';
 import { formatSpeed } from '../../lib/format';
 import { contractTypeOf, requestTitle } from '../../lib/requestView';
-import { canCreateRequest, isCompanyRole } from '../../session/roles';
+import { canAccess, canCreateRequest, isCompanyRole, routeAccess } from '../../session/roles';
 import { useSession } from '../../session/SessionProvider';
 import { texts } from '../../texts/ru';
 import { c } from '../../theme/tokens';
@@ -35,6 +37,7 @@ const TERMINAL = new Set(['CLOSED', 'REJECTED', 'CANCELLED', 'DRAFT']);
 export function RequestHeader({ request }: { request: RequestView }) {
   const { user, activeRole } = useSession();
   const navigate = useNavigate();
+  const archiveSearch: unknown = useLocation().state?.archiveSearch;
   const client = isCompanyRole(activeRole);
   const [assignOpen, setAssignOpen] = useState(false);
   const [offerOpen, setOfferOpen] = useState(false);
@@ -81,13 +84,20 @@ export function RequestHeader({ request }: { request: RequestView }) {
         </Button>
       ) : null}
       <CancelAction request={request} />
+      {canAccess(routeAccess.archive, activeRole) && ARCHIVE_STATUSES.some((status) => status === request.status) && (
+        <ExportButton command={{ format: 'PDF', requestId: request.id }} />
+      )}
       <WorkflowActions request={request} />
     </>
   );
 
   return (
     <>
-      <BackLink to="/requests">{t.back}</BackLink>
+      {typeof archiveSearch === 'string' ? (
+        <BackLink to={`/archive?${archiveSearch}`}>{texts.archive.back}</BackLink>
+      ) : (
+        <BackLink to="/requests">{t.back}</BackLink>
+      )}
       <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', gap: '20px' }}>
         <Stack sx={{ gap: '10px', minWidth: 0 }}>
           <Box sx={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>

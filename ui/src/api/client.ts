@@ -63,8 +63,13 @@ async function readBody(response: Response): Promise<unknown> {
   }
 }
 
-export async function apiRequest<T>(method: string, path: string, options: RequestOptions = {}): Promise<T> {
-  const headers = new Headers({ Accept: 'application/json, application/problem+json' });
+async function send(
+  method: string,
+  path: string,
+  options: RequestOptions,
+  accept = 'application/json',
+): Promise<Response> {
+  const headers = new Headers({ Accept: `${accept}, application/problem+json` });
   if (options.body !== undefined) headers.set('Content-Type', 'application/json');
   const token = config.getToken();
   if (token) headers.set('Authorization', `Bearer ${token}`);
@@ -79,6 +84,7 @@ export async function apiRequest<T>(method: string, path: string, options: Reque
       headers,
       body: options.body === undefined ? undefined : JSON.stringify(options.body),
       signal: options.signal,
+      ...(accept !== 'application/json' ? ({ redirect: 'error', cache: 'no-store' } as const) : {}),
     });
   } catch (cause) {
     if (cause instanceof DOMException && cause.name === 'AbortError') throw cause;
@@ -86,8 +92,8 @@ export async function apiRequest<T>(method: string, path: string, options: Reque
     throw new ApiError({ status: 0, code: 'NETWORK_ERROR', retryable: true });
   }
 
-  const body = await readBody(response);
   if (!response.ok) {
+    const body = await readBody(response);
     const error = errorFromResponse(response.status, body, response.headers.get('X-Correlation-Id'));
     if (error.status === 401 && error.code !== 'INVALID_CREDENTIALS' && !options.skipAuthHandling) {
       config.onUnauthorized();
@@ -95,7 +101,19 @@ export async function apiRequest<T>(method: string, path: string, options: Reque
     if (error.status === 403 && error.code === 'ACCESS_DENIED') config.onAccessDenied();
     throw error;
   }
-  return body as T;
+  return response;
+}
+
+export async function apiRequest<T>(method: string, path: string, options: RequestOptions = {}): Promise<T> {
+  return (await readBody(await send(method, path, options))) as T;
+}
+
+export async function downloadFile(path: string, mime: string): Promise<Blob> {
+  const response = await send('GET', path, {}, mime);
+  if (response.headers.get('Content-Type')?.split(';')[0] !== mime) {
+    throw new ApiError({ status: response.status, code: 'EXPORT_INVALID_FILE', retryable: false });
+  }
+  return response.blob();
 }
 
 export const api = {

@@ -1,5 +1,8 @@
-import { api, newIdempotencyKey } from './client';
+import { api, downloadFile, newIdempotencyKey } from './client';
 import type {
+  ArchiveFilters,
+  ExportCommand,
+  ExportJob,
   AuditEntry,
   CancellationCostsPayload,
   CancellationReasonPayload,
@@ -180,6 +183,9 @@ export const notificationsApi = {
 
 // Ключи кэша TanStack Query: одно место, чтобы инвалидировать согласованно.
 export const queryKeys = {
+  archive: (query: object) => ['archive', query] as const,
+  exportJob: (id: string) => ['export', id] as const,
+  exportCommand: (id: string) => ['export-command', id] as const,
   me: ['me'] as const,
   company: (companyId: string) => ['company', companyId] as const,
   companiesForConfirmation: (query: object) => ['admin', 'companies', query] as const,
@@ -199,4 +205,25 @@ export const queryKeys = {
   cancellations: (requestId: string) => ['request', requestId, 'cancellations'] as const,
   notificationsAll: ['notifications'] as const,
   notifications: (query: object) => ['notifications', query] as const,
+};
+
+// Скачиваем только одноразовую ссылку этого задания через BFF. Не передаём JWT на произвольный URL.
+export function exportPath(job: ExportJob): string | null {
+  const path = job.downloadUrl;
+  const match = path?.match(/^\/api\/v1\/exports\/([\w-]+)\/download\?token=[\w-]+$/);
+  if (!path || !match || match[1] !== job.id) return null;
+  return path.slice('/api/v1'.length);
+}
+
+export const archiveApi = {
+  list: (query: ArchiveFilters & PageQuery, signal: AbortSignal) =>
+    api.get<Page<RequestView>>('/archive/requests', { query: { ...query }, signal }),
+  create: (body: ExportCommand) =>
+    api.post<ExportJob>('/exports/requests', { body, idempotencyKey: newIdempotencyKey() }),
+  status: (id: string, signal: AbortSignal) => api.get<ExportJob>(`/exports/${encodeURIComponent(id)}`, { signal }),
+  download: (job: ExportJob) => {
+    const path = exportPath(job);
+    if (!path) throw new Error('Invalid downloadUrl');
+    return downloadFile(path, job.format === 'CSV' ? 'text/csv' : 'application/pdf');
+  },
 };
