@@ -18,6 +18,9 @@ import { ExportButton } from './ExportButton';
 const t = texts.archive;
 const labels = texts.requests.columns;
 const size = 20;
+// Дата в колонке «Дата закрытия» показывается в поясе браузера; фильтр по ней
+// должен считать границы в том же поясе, иначе полночь «съезжает» на соседний день.
+const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
 export function ArchivePage() {
   const { activeRole } = useSession();
@@ -36,6 +39,7 @@ export function ArchivePage() {
     segment: segment ? [segment] : undefined,
     closedFrom,
     closedTo,
+    timezone,
   };
   const list = { ...filters, page, size };
   const query = useQuery({

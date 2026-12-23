@@ -9,6 +9,7 @@ import { jsonResponse, mockApi, renderApp } from './test/utils';
 import { texts } from './texts/ru';
 
 const t = texts.archive;
+const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 const row: RequestView = {
   id: 'r-1',
   number: 'REQ-01',
@@ -83,7 +84,7 @@ describe('Архив и экспорт', () => {
         expect.objectContaining({
           body: JSON.stringify({
             format: 'CSV',
-            filters: { status: ['CLOSED'], segment: ['SMB'], closedFrom: '2026-11-01' },
+            filters: { status: ['CLOSED'], segment: ['SMB'], closedFrom: '2026-11-01', timezone },
           }),
         }),
       ),
@@ -267,7 +268,7 @@ describe('Архив и экспорт', () => {
     expect(screen.getByTestId('export-csv')).toBeDisabled();
     fireEvent.change(screen.getByTestId('archive-to'), { target: { value: '2026-11-30' } });
     await waitFor(() => expect(screen.getByTestId('export-csv')).toBeEnabled());
-    const dates = { closedFrom: '2026-11-01', closedTo: '2026-11-30' };
+    const dates = { closedFrom: '2026-11-01', closedTo: '2026-11-30', timezone };
     expect(Object.fromEntries(lists.at(-1)!.searchParams)).toEqual({
       ...dates,
       status: 'CLOSED',

@@ -18,7 +18,6 @@ import jakarta.persistence.criteria.Predicate;
 import jakarta.persistence.criteria.Root;
 import jakarta.persistence.criteria.Subquery;
 import java.time.LocalDate;
-import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -73,12 +72,13 @@ public class ArchiveService {
     @Transactional(readOnly = true)
     public RequestPage list(List<com.b2borderflow.core.api.model.RequestStatus> statuses,
                             List<String> segments, LocalDate closedFrom, LocalDate closedTo,
-                            int page, int size, String sort) {
+                            String timezone, int page, int size, String sort) {
         CurrentUser actor = currentUserProvider.current();
         return list(actor, new ArchiveFilter(
                 statuses == null ? List.of() : statuses.stream()
                         .map(value -> RequestStatus.valueOf(value.name())).toList(),
-                parseSegments(segments), closedFrom, closedTo, null, null), page, size, sort);
+                parseSegments(segments), closedFrom, closedTo, null, null,
+                ArchiveFilter.parseTimezone(timezone)), page, size, sort);
     }
 
     @Transactional(readOnly = true)
@@ -122,11 +122,11 @@ public class ArchiveService {
             }
             if (filter.closedFrom() != null) {
                 predicates.add(cb.greaterThanOrEqualTo(root.get("closedAt"),
-                        filter.closedFrom().atStartOfDay().atOffset(ZoneOffset.UTC)));
+                        filter.closedFrom().atStartOfDay(filter.timezone()).toOffsetDateTime()));
             }
             if (filter.closedTo() != null) {
                 predicates.add(cb.lessThan(root.get("closedAt"),
-                        filter.closedTo().plusDays(1).atStartOfDay().atOffset(ZoneOffset.UTC)));
+                        filter.closedTo().plusDays(1).atStartOfDay(filter.timezone()).toOffsetDateTime()));
             }
             if (filter.companyId() != null) {
                 predicates.add(cb.equal(root.get("companyId"), filter.companyId()));

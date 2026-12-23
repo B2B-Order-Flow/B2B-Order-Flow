@@ -210,6 +210,8 @@ export interface ArchiveFilters {
   segment?: (typeof ARCHIVE_SEGMENTS)[number][];
   closedFrom?: string;
   closedTo?: string;
+  /** IANA-пояс пользователя: границы closedFrom/closedTo считаются в нём. */
+  timezone?: string;
 }
 
 export type ExportCommand = { format: 'CSV'; filters: ArchiveFilters } | { format: 'PDF'; requestId: string };

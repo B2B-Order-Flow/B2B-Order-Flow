@@ -453,6 +453,11 @@ paths:
           schema: {type: array, items: {$ref: '#/components/schemas/RequestStatus'}}
         - {name: closedFrom, in: query, required: false, schema: {type: string, format: date}}
         - {name: closedTo, in: query, required: false, schema: {type: string, format: date}}
+        - name: timezone
+          in: query
+          required: false
+          description: IANA-пояс пользователя для включительных границ closedFrom/closedTo; без него — UTC.
+          schema: {type: string}
         - name: segment
           in: query
           required: false
@@ -654,6 +659,7 @@ components:
           items: {type: string, enum: [SMB, LARGE, STRATEGIC]}
         closedFrom: {type: string, format: date}
         closedTo: {type: string, format: date}
+        timezone: {type: string}
     PdfExportCommand:
       type: object
       required: [format, requestId]
@@ -744,4 +750,3 @@ components:
               code: {type: string}
               retryable: {type: boolean}
               correlationId: {type: string}
-
