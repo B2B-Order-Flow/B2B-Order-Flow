@@ -19,6 +19,7 @@
 
 ### Бизнес-анализ
 - [Обзор продукта](business/product-overview.md) — проблематика, целевая аудитория, уникальность, аналоги
+- [Тезисы и схемы для защиты](business/product-brief.md) — гипотезы, решение, маршруты и границы демонстрации
 - [Исследование рынка B2B](business/research-b2b.md)
 - [Бизнес-процесс](business/business-process.md)
 - [Роли участников](business/roles.md)
