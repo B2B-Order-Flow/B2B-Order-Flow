@@ -216,6 +216,13 @@ public class ApprovalService {
                 previousStatus, RequestStatus.REWORK.name(), null, Map.of("transition", "T09b"));
         notificationService.notifyManager(request, NotificationEvent.TECH_RETURNED,
                 Map.of("comment", comment, "status", RequestStatus.REWORK.name()));
+        // T09b: менеджер получает TECH_RETURNED с внутренним комментарием, а автор —
+        // только общее STATUS_CHANGED без комментария (notifications.md, 3.2.3–3.2.4).
+        // Если автор и менеджер — один пользователь, своё событие уже отправлено выше.
+        if (request.getCreatedBy() != null && !request.getCreatedBy().equals(request.getManagerId())) {
+            notificationService.notifyAuthor(request, NotificationEvent.STATUS_CHANGED,
+                    Map.of("status", RequestStatus.REWORK.name()));
+        }
         return stageViewMapper.toView(stage, request.getNumber(), false);
     }
 

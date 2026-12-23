@@ -401,6 +401,45 @@ class ReworkRebuildIntegrationTest extends WeekThreeApiSupport {
         assertStatus(patchIllegal, 409);
     }
 
+    @Test
+    void techReturnNotifiesAuthorWithoutInternalComment() {
+        Flow flow = bootstrapWithManager("LARGE");
+        ApiResponse terms = setCommercialTerms(flow, Map.of(
+                "tariffType", "STANDARD",
+                "contractType", "CLIENT_FORM",
+                "discountPercent", "15.00",
+                "version", flow.requestVersion()));
+        assertStatus(terms, 200);
+        UUID techStageId = UUID.fromString((String) firstStage(terms).get("id"));
+        long techVersion = claimStage(techStageId, flow.techToken());
+        String comment = "Уточните скорость и уберите скидку";
+        assertStatus(post("/internal/v1/stages/" + techStageId + "/return",
+                flow.techToken(), Role.TECH_SPECIALIST,
+                Map.of("comment", comment, "version", techVersion)), 200);
+
+        UUID clientId = jdbc.queryForObject(
+                "select created_by from request where id = ?", UUID.class, flow.requestId());
+        String reworkAuthor = "select %s from notification where request_id = ? "
+                + "and recipient_user_id = ? and event_type = 'STATUS_CHANGED' "
+                + "and payload->>'status' = 'REWORK'";
+        assertThat(jdbc.queryForObject("select count(*) from notification where request_id = ? "
+                        + "and recipient_user_id = ? and event_type = 'STATUS_CHANGED' "
+                        + "and payload->>'status' = 'REWORK'",
+                Integer.class, flow.requestId(), clientId)).isEqualTo(1);
+        String authorPayload = jdbc.queryForObject(
+                reworkAuthor.formatted("payload::text"), String.class, flow.requestId(), clientId);
+        assertThat(authorPayload).contains("\"status\"").doesNotContain("comment", comment);
+
+        // Менеджер получает своё событие с комментарием; STATUS_CHANGED ему не дублируется.
+        assertThat(jdbc.queryForObject(
+                reworkAuthor.formatted("count(*)"), Integer.class, flow.requestId(), flow.managerId()))
+                .isZero();
+        assertThat(jdbc.queryForObject(
+                "select payload->>'comment' from notification where request_id = ? "
+                        + "and recipient_user_id = ? and event_type = 'TECH_RETURNED'",
+                String.class, flow.requestId(), flow.managerId())).isEqualTo(comment);
+    }
+
     // --- помощники ---
 
     private List<String> activePauseReasons(UUID stageId) {
