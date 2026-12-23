@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "disable_existing_loggers": false,
+  "formatters": {
+    "message_only": {"format": "%(message)s"},
+    "access": {"format": "%(message)s"}
+  },
+  "handlers": {
+    "default": {"class": "logging.StreamHandler", "formatter": "message_only", "stream": "ext://sys.stdout"},
+    "access": {"class": "logging.StreamHandler", "formatter": "access", "stream": "ext://sys.stdout"}
+  },
+  "root": {"level": "INFO", "handlers": ["default"]},
+  "loggers": {
+    "bff-gateway": {"level": "INFO", "handlers": ["default"], "propagate": false},
+    "httpx": {"level": "WARNING", "handlers": ["default"], "propagate": false},
+    "httpcore": {"level": "WARNING", "handlers": ["default"], "propagate": false},
+    "uvicorn.access": {"level": "WARNING", "handlers": ["access"], "propagate": false}
+  }
+}

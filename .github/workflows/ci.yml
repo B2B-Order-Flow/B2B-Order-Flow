@@ -40,13 +40,11 @@ jobs:
             exit 1
           fi
 
-      - name: Compose-файл собирается (базовый и с добавками)
-        run: |
-          cp .env.example .env
-          docker compose --env-file .env -f infra/compose.yaml config -q
-          docker compose --env-file .env -f infra/compose.yaml -f infra/compose.mocks-ports.yaml config -q
-          docker compose --env-file .env -f infra/compose.yaml -f infra/compose.app-ports.yaml config -q
-          docker compose --env-file .env -f infra/compose.yaml -f infra/compose.demo.yaml config -q
+      - name: Проверить порты и сетевой режим Compose
+        run: bash infra/scripts/check-compose-ports.sh
+
+      - name: Проверить обработку логов и отчётов DEMO
+        run: python3 -m unittest discover -s infra/scripts -p 'test_*.py'
 
   ui:
     name: Тесты ui
@@ -169,17 +167,11 @@ jobs:
       - name: Поднять моки
         working-directory: .
         run: |
-          cp .env.example .env
-          docker compose --env-file .env -f infra/compose.yaml -f infra/compose.mocks-ports.yaml \
+          docker compose --env-file .env.example -f infra/compose.yaml -f infra/compose.mocks-ports.yaml \
             up -d --wait mock-crm mock-billing mock-registry
 
       - name: Контрактные тесты моков
         run: npm run test:mocks
-
-      - name: Логи моков при падении
-        if: failure()
-        working-directory: .
-        run: docker compose --env-file .env -f infra/compose.yaml -f infra/compose.mocks-ports.yaml logs --no-color
 
       - name: Отчёт Playwright
         if: always()

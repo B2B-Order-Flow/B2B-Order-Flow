@@ -1,0 +1,52 @@
+name: DEMO API
+
+on:
+  push:
+    branches: [dev]
+  workflow_dispatch:
+  schedule:
+    - cron: '30 2 * * *'
+
+permissions:
+  contents: read
+
+jobs:
+  demo-api:
+    name: DEMO API tests
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'schedule' && 'dev' || github.sha }}
+
+      - name: Require DEMO password on trusted dev runs
+        if: github.ref == 'refs/heads/dev' || github.event_name == 'schedule'
+        env:
+          DEMO_PASSWORD: ${{ secrets.DEMO_PASSWORD }}
+        run: test -n "$DEMO_PASSWORD" || { echo 'DEMO_PASSWORD secret is required for dev DEMO CI' >&2; exit 1; }
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: tests/e2e/package-lock.json
+
+      - name: Install API tests
+        working-directory: tests/e2e
+        run: npm ci
+
+      - name: Run isolated DEMO API tests
+        env:
+          DEMO_PASSWORD: ${{ (github.ref == 'refs/heads/dev' || github.event_name == 'schedule') && secrets.DEMO_PASSWORD || '' }}
+        run: bash infra/scripts/run-demo-ci.sh
+
+      - name: Upload safe DEMO summary
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: demo-api-summary
+          path: ${{ runner.temp }}/demo-summary.json
+          if-no-files-found: ignore
+          retention-days: 7
