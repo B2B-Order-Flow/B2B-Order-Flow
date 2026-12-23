@@ -16,6 +16,7 @@ export interface Stage {
 
 export interface Req {
   id: string;
+  number: string;
   status: string;
   version: number;
   managerId?: string; // клиенту не отдаётся: читать токеном оператора

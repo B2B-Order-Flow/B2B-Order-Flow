@@ -7,10 +7,11 @@
     "node": ">=22"
   },
   "scripts": {
-    "test": "playwright test",
+    "test": "playwright test --project=fixtures --project=mocks --project=api",
     "test:fixtures": "playwright test --project=fixtures",
     "test:mocks": "playwright test --project=mocks",
     "test:api": "playwright test --project=api",
+    "test:regression": "playwright test --project=regression",
     "list": "playwright test --list",
     "typecheck": "tsc --noEmit",
     "format": "prettier --write .",
