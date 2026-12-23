@@ -118,6 +118,7 @@ services:
   bff-gateway:
     build:
       context: ../bff-gateway
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--log-config", "/etc/bff/logging.json"]
     restart: unless-stopped
     depends_on:
       core-service:
@@ -125,6 +126,8 @@ services:
     environment:
       CORE_URL: http://core-service:8080
       INTERNAL_TOKEN: ${INTERNAL_TOKEN:?задай INTERNAL_TOKEN в .env}
+    volumes:
+      - ./logging/bff.json:/etc/bff/logging.json:ro
     healthcheck:
       # В python:slim нет curl, поэтому urllib. /health отвечает 200 и когда ядро недоступно
       # (status: degraded), так что проверка показывает только, что процесс шлюза жив
