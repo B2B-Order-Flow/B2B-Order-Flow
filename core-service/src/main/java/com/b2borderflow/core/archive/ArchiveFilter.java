@@ -6,6 +6,8 @@ import com.b2borderflow.core.error.Violation;
 import com.b2borderflow.core.request.RequestStatus;
 import com.b2borderflow.core.request.Segment;
 import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -18,21 +20,38 @@ import java.util.UUID;
  * ключ в {@code filters} возвращает {@code 422 VALIDATION_FAILED}.
  */
 public record ArchiveFilter(List<RequestStatus> statuses, List<Segment> segments,
-                            LocalDate closedFrom, LocalDate closedTo, String q, UUID companyId) {
+                            LocalDate closedFrom, LocalDate closedTo, String q, UUID companyId,
+                            ZoneId timezone) {
 
     public ArchiveFilter {
         statuses = statuses == null ? List.of() : List.copyOf(statuses);
         segments = segments == null ? List.of() : List.copyOf(segments);
         q = q == null || q.isBlank() ? null : q.trim();
+        // Границы дат без явного пояса исторически считались по UTC.
+        timezone = timezone == null ? ZoneOffset.UTC : timezone;
     }
 
     public static ArchiveFilter empty() {
-        return new ArchiveFilter(List.of(), List.of(), null, null, null, null);
+        return new ArchiveFilter(List.of(), List.of(), null, null, null, null, ZoneOffset.UTC);
     }
 
     public static ArchiveFilter of(List<RequestStatus> statuses, List<Segment> segments,
                                    LocalDate closedFrom, LocalDate closedTo) {
-        return new ArchiveFilter(statuses, segments, closedFrom, closedTo, null, null);
+        return new ArchiveFilter(statuses, segments, closedFrom, closedTo, null, null, ZoneOffset.UTC);
+    }
+
+    /** Разбирает IANA-пояс из запроса; пустое значение сохраняет прежнюю семантику UTC. */
+    public static ZoneId parseTimezone(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return ZoneOffset.UTC;
+        }
+        try {
+            return ZoneId.of(raw.trim());
+        } catch (java.time.DateTimeException ex) {
+            throw ApiException.validation("Недопустимый часовой пояс",
+                    List.of(new Violation("timezone", "INVALID",
+                            "Укажите пояс IANA, например Asia/Yekaterinburg")));
+        }
     }
 
     /** Разбор тела экспорта: неизвестные фильтры отклоняются, а не молча теряются. */
@@ -43,7 +62,7 @@ public record ArchiveFilter(List<RequestStatus> statuses, List<Segment> segments
         if (filters.getAdditionalProperties() != null && !filters.getAdditionalProperties().isEmpty()) {
             throw ApiException.validation("Недопустимые фильтры экспорта",
                     List.of(new Violation("filters", "UNSUPPORTED",
-                            "Допустимы только колонки: q, companyId, status, segment, closedFrom, closedTo")));
+                            "Допустимы только колонки: q, companyId, status, segment, closedFrom, closedTo, timezone")));
         }
         List<RequestStatus> statuses = new ArrayList<>();
         if (filters.getStatus() != null) {
@@ -58,7 +77,7 @@ public record ArchiveFilter(List<RequestStatus> statuses, List<Segment> segments
             }
         }
         return new ArchiveFilter(statuses, segments, filters.getClosedFrom(), filters.getClosedTo(),
-                filters.getQ(), filters.getCompanyId());
+                filters.getQ(), filters.getCompanyId(), parseTimezone(filters.getTimezone()));
     }
 
     /** Снимок фильтров для JSONB: только примитивы, без зависимостей от DTO. */
@@ -82,6 +101,7 @@ public record ArchiveFilter(List<RequestStatus> statuses, List<Segment> segments
         if (companyId != null) {
             map.put("companyId", companyId.toString());
         }
+        map.put("timezone", timezone.getId());
         return map;
     }
 
@@ -102,7 +122,10 @@ public record ArchiveFilter(List<RequestStatus> statuses, List<Segment> segments
         LocalDate to = map.get("closedTo") == null ? null : LocalDate.parse(String.valueOf(map.get("closedTo")));
         String q = map.get("q") == null ? null : String.valueOf(map.get("q"));
         UUID companyId = map.get("companyId") == null ? null : UUID.fromString(String.valueOf(map.get("companyId")));
-        return new ArchiveFilter(statuses, segments, from, to, q, companyId);
+        ZoneId timezone = map.get("timezone") == null
+                ? ZoneOffset.UTC
+                : ZoneId.of(String.valueOf(map.get("timezone")));
+        return new ArchiveFilter(statuses, segments, from, to, q, companyId, timezone);
     }
 
     private static List<String> strings(Object value) {

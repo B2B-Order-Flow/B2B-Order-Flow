@@ -54,7 +54,7 @@
 ## 4. Поиск и фильтры
 
 ```
-GET /api/v1/archive/requests?status=CLOSED&status=REJECTED&closedFrom=2026-01-01&segment=STRATEGIC&segment=LARGE&page=0&size=20&sort=closedAt,desc
+GET /api/v1/archive/requests?status=CLOSED&status=REJECTED&closedFrom=2026-01-01&closedTo=2026-01-31&timezone=Asia%2FYekaterinburg&segment=STRATEGIC&segment=LARGE&page=0&size=20&sort=closedAt,desc
 ```
 
 Списковые параметры `status` и `segment` передаются повтором ключа. В контракте ядра они описаны массивами (`style: form`, `explode: true`), поэтому запрос одного значения остаётся валидным. В BFF это представление синхронизируется в `external-api.yaml`; расхождение считается дефектом контракта. Если `status` не передан, архив и CSV выбирают только завершённые заявки: `CLOSED`, `REJECTED`, `CANCELLED`.
@@ -88,6 +88,12 @@ GET /api/v1/archive/requests?status=CLOSED&status=REJECTED&closedFrom=2026-01-01
 | `hasAttachmentKind` | перечисление | Есть вложение такого вида |
 
 Сортировка: `createdAt`, `submittedAt`, `closedAt`, `number`, `capex`, длительность прохождения. По умолчанию — `createdAt,desc`.
+
+Границы `closedFrom` и `closedTo` включительные и считаются в часовом поясе `timezone`
+(IANA, например `Asia/Yekaterinburg`); без него используется UTC. Веб передаёт пояс браузера,
+поэтому выбранная дата совпадает с датой в колонке «Дата закрытия», показанной в локальном
+времени пользователя. Для CSV тот же `timezone` передаётся в `filters` и сохраняется в задании:
+фоновая выгрузка считает границы в том же поясе, в котором их видел автор.
 
 ### 4.1. Полнотекстовый поиск
 

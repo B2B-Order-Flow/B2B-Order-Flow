@@ -201,11 +201,11 @@ public class SlaTimerService {
         SlaCalendar calendar = calendarFactory.forNorm(norm);
         int normMinutes = norm.getNormMinutes();
 
-        OffsetDateTime dueAt = SlaTime.addWorkingTime(now, Duration.ofMinutes(normMinutes), calendar);
-        int remainingBeforeWarning = Math.max(0, normMinutes - norm.getWarnBeforeMinutes());
-        OffsetDateTime warnAt = SlaTime.addWorkingTime(now, Duration.ofMinutes(remainingBeforeWarning), calendar);
+        OffsetDateTime dueAt = SlaTime.addWorkingTime(now, Duration.ofSeconds(normMinutes * 60L), calendar);
+        OffsetDateTime warnAt = SlaTime.addWorkingTime(now,
+                warningDelay(kind, normMinutes, norm.getWarnBeforeMinutes(), 0L), calendar);
         OffsetDateTime escalateAt = SlaTime.addWorkingTime(
-                dueAt, Duration.ofMinutes(Math.max(1, normMinutes / 2)), calendar);
+                dueAt, escalationDelay(normMinutes), calendar);
 
         SlaTimer timer = new SlaTimer();
         timer.setRequestId(requestId);
@@ -271,14 +271,16 @@ public class SlaTimerService {
         SlaNorm norm = normFor(timer);
         endActivePause(timer);
 
-        long remainingSeconds = Math.max(0, timer.getNormMinutes() * 60L - timer.getElapsedSlaSeconds());
+        long normSeconds = timer.getNormMinutes() * 60L;
+        long elapsedSeconds = timer.getElapsedSlaSeconds();
+        long remainingSeconds = Math.max(0, normSeconds - elapsedSeconds);
         OffsetDateTime dueAt = SlaTime.addWorkingTime(
                 now, Duration.ofSeconds(remainingSeconds), calendar);
-        long warningSeconds = Math.max(0, remainingSeconds - norm.getWarnBeforeMinutes() * 60L);
-        OffsetDateTime warnAt = SlaTime.addWorkingTime(
-                now, Duration.ofSeconds(warningSeconds), calendar);
+        OffsetDateTime warnAt = SlaTime.addWorkingTime(now,
+                warningDelay(timer.getKind(), timer.getNormMinutes(),
+                        norm.getWarnBeforeMinutes(), elapsedSeconds), calendar);
         OffsetDateTime escalateAt = SlaTime.addWorkingTime(
-                dueAt, Duration.ofMinutes(Math.max(1, timer.getNormMinutes() / 2)), calendar);
+                dueAt, escalationDelay(timer.getNormMinutes()), calendar);
 
         timer.setStatus(SlaTimerStatus.RUNNING);
         timer.setDueAt(dueAt);
@@ -372,6 +374,28 @@ public class SlaTimerService {
         return normRepository.findByProfileAndKindAndStageTypeIsNull(properties.getProfile(), kind)
                 .orElseThrow(() -> new IllegalStateException(
                         "Нет норматива SLA " + kind + " в профиле " + properties.getProfile()));
+    }
+
+    /**
+     * Этапный SLA предупреждает ровно на 75% норматива (осталось 25%) с точностью до
+     * секунды: DEMO-нормативы 2–5 минут нельзя округлять warn_before_minutes до целой
+     * минуты (sla.md, 5.2 и 7.1). Контрольные сроки по-прежнему берут свой порог
+     * warn_before_minutes из справочника (sla.md, 8).
+     */
+    private static Duration warningDelay(SlaTimerKind kind, int normMinutes,
+                                         int warnBeforeMinutes, long elapsedSeconds) {
+        long normSeconds = normMinutes * 60L;
+        if (kind == SlaTimerKind.STAGE_SLA) {
+            long warningAt = normSeconds * 3 / 4;
+            return Duration.ofSeconds(Math.max(0L, warningAt - elapsedSeconds));
+        }
+        long remainingSeconds = Math.max(0L, normSeconds - elapsedSeconds);
+        return Duration.ofSeconds(Math.max(0L, remainingSeconds - warnBeforeMinutes * 60L));
+    }
+
+    /** Эскалация — due_at плюс 50% норматива, без потери долей минуты. */
+    private static Duration escalationDelay(int normMinutes) {
+        return Duration.ofSeconds(normMinutes * 30L);
     }
 
     private Duration pauseLimit() {

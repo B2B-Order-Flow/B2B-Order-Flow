@@ -977,7 +977,8 @@ public class StageService {
                         .totalPages((int) Math.ceil((double) sorted.size() / size)))
                 .content(pageContent.stream()
                         .map(stage -> stageViewMapper.toView(
-                                stage, numbers.get(stage.getRequestId()), clientView))
+                                stage, numbers.get(stage.getRequestId()), clientView,
+                                timers.get(stage.getId())))
                         .toList());
     }
 

@@ -33,7 +33,7 @@ SLA-таймеры, уведомления, маршрутизация T04+, э�
 | Компонент | Версия | Комментарий |
 |---|---|---|
 | Java | 21 | `java.version` в `pom.xml` |
-| Spring Boot | 4.1.2 | Spring Framework 7, Hibernate 7.4, Spring Security 7.1 |
+| Spring Boot | 4.1.3 | Spring Framework 7, Hibernate 7.4, Spring Security 7.1; Tomcat 11.0.29 |
 | OpenAPI Generator | 7.27.0 | генерация серверных интерфейсов из YAML |
 | Flyway | 12.4.0 | `spring-boot-starter-flyway`, отдельный пользователь-мигратор |
 | PostgreSQL | 16 | `postgres:16-alpine` в Testcontainers |
@@ -160,7 +160,7 @@ com.b2borderflow.core
 
 | Что | Почему |
 |---|---|
-| Spring Boot 4.1.2, Java 21 | выбранная версия проверена сборкой и тестами; контракт-генератор совместим |
+| Spring Boot 4.1.3, Java 21 | исправления безопасности Spring Security и Tomcat 11.0.29; контракт-генератор совместим |
 | Testcontainers 2.0.5 | требование `qa-strategy.md`: 1.x не работает с Docker Engine 29 |
 | `METHOD_NOT_ALLOWED` | подключён в `GlobalExceptionHandler`; внести в каталог `api-contract.md` |
 | `PATCH /requests/{id}` и `DELETE /requests/{id}` | нужны форме заявки недели 1, хотя в перечне BFF на неделю не входили |

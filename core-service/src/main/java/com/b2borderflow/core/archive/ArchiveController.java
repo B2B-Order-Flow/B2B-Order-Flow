@@ -30,10 +30,10 @@ public class ArchiveController implements ArchiveApi {
     @Override
     public ResponseEntity<RequestPage> listArchivedRequests(
             List<com.b2borderflow.core.api.model.RequestStatus> status,
-            LocalDate closedFrom, LocalDate closedTo, List<String> segment,
+            LocalDate closedFrom, LocalDate closedTo, String timezone, List<String> segment,
             Integer page, Integer size, String sort) {
         return ResponseEntity.ok(archiveService.list(status, segment, closedFrom, closedTo,
-                page, size, sort));
+                timezone, page, size, sort));
     }
 
     @Override

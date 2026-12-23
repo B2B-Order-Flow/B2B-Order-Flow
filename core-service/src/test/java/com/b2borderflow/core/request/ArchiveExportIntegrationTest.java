@@ -142,6 +142,79 @@ class ArchiveExportIntegrationTest extends WeekThreeApiSupport {
     }
 
     @Test
+    void archiveDateFilterUsesUserTimeZoneAndExportsSameSelection() {
+        Flow flow = bootstrapWithManager("LARGE");
+        UUID companyId = jdbc.queryForObject("select company_id from request where id = ?",
+                UUID.class, flow.requestId());
+        UUID clientId = jdbc.queryForObject("select created_by from request where id = ?",
+                UUID.class, flow.requestId());
+        // 23.12.2026 00:00–23:59 в Asia/Yekaterinburg (UTC+5) — это 22.12 19:00–23.12 19:00 UTC.
+        insertClosedAt(companyId, "REQ-2026-900110", clientId, "2026-12-22T18:59:59Z");
+        insertClosedAt(companyId, "REQ-2026-900111", clientId, "2026-12-22T19:00:00Z");
+        insertClosedAt(companyId, "REQ-2026-900112", clientId, "2026-12-22T20:30:00Z");
+        insertClosedAt(companyId, "REQ-2026-900113", clientId, "2026-12-23T19:00:00Z");
+
+        ApiResponse local23 = get("/internal/v1/archive/requests?status=CLOSED"
+                        + "&closedFrom=2026-12-23&closedTo=2026-12-23"
+                        + "&timezone=Asia/Yekaterinburg&size=100",
+                flow.coordinatorToken(), Role.COORDINATOR);
+        assertStatus(local23, 200);
+        assertThat(numbers(content(local23)))
+                .containsExactlyInAnyOrder("REQ-2026-900111", "REQ-2026-900112");
+
+        ApiResponse local22 = get("/internal/v1/archive/requests?status=CLOSED"
+                        + "&closedFrom=2026-12-22&closedTo=2026-12-22"
+                        + "&timezone=Asia/Yekaterinburg&size=100",
+                flow.coordinatorToken(), Role.COORDINATOR);
+        assertStatus(local22, 200);
+        assertThat(numbers(content(local22))).containsExactly("REQ-2026-900110");
+
+        ApiResponse local24 = get("/internal/v1/archive/requests?status=CLOSED"
+                        + "&closedFrom=2026-12-24&closedTo=2026-12-24"
+                        + "&timezone=Asia/Yekaterinburg&size=100",
+                flow.coordinatorToken(), Role.COORDINATOR);
+        assertStatus(local24, 200);
+        assertThat(numbers(content(local24))).containsExactly("REQ-2026-900113");
+
+        // Без timezone сохраняется прежняя семантика UTC.
+        ApiResponse utc22 = get("/internal/v1/archive/requests?status=CLOSED"
+                        + "&closedFrom=2026-12-22&closedTo=2026-12-22&size=100",
+                flow.coordinatorToken(), Role.COORDINATOR);
+        assertStatus(utc22, 200);
+        assertThat(numbers(content(utc22)))
+                .containsExactlyInAnyOrder("REQ-2026-900110", "REQ-2026-900111", "REQ-2026-900112");
+
+        ApiResponse badTimezone = get("/internal/v1/archive/requests?status=CLOSED"
+                        + "&closedFrom=2026-12-23&closedTo=2026-12-23&timezone=Mars/Olympus",
+                flow.coordinatorToken(), Role.COORDINATOR);
+        assertStatus(badTimezone, 422);
+        assertThat(badTimezone.body().get("code")).isEqualTo("VALIDATION_FAILED");
+
+        ApiResponse created = post("/internal/v1/exports/requests",
+                flow.coordinatorToken(), Role.COORDINATOR,
+                Map.of("format", "CSV", "filters", Map.of(
+                        "status", List.of("CLOSED"),
+                        "closedFrom", "2026-12-23",
+                        "closedTo", "2026-12-23",
+                        "timezone", "Asia/Yekaterinburg")));
+        assertStatus(created, 202);
+        UUID exportId = UUID.fromString((String) created.body().get("id"));
+        exportProcessor.processQueued();
+
+        ApiResponse ready = get("/internal/v1/exports/" + exportId,
+                flow.coordinatorToken(), Role.COORDINATOR);
+        assertStatus(ready, 200);
+        assertThat(ready.body().get("status")).isEqualTo("READY");
+        assertThat(number(ready.body().get("rowCount"))).isEqualTo(2);
+        RawResponse file = download((String) ready.body().get("downloadUrl"),
+                flow.coordinatorToken(), Role.COORDINATOR);
+        assertThat(file.status()).isEqualTo(200);
+        String csv = new String(file.body(), StandardCharsets.UTF_8);
+        assertThat(csv).contains("REQ-2026-900111", "REQ-2026-900112")
+                .doesNotContain("REQ-2026-900110", "REQ-2026-900113");
+    }
+
+    @Test
     void csvExportRespectsAccessLimitsAndOneTimeLink() {
         Flow flow = bootstrapWithManager("LARGE");
         UUID companyId = jdbc.queryForObject("select company_id from request where id = ?",
@@ -559,6 +632,13 @@ class ArchiveExportIntegrationTest extends WeekThreeApiSupport {
                     timestamptz '2026-11-01 10:00:00+00',
                     timestamptz '2026-11-15 10:00:00+00', false)
                 """, id, number, companyId, createdBy, segment, closedDate);
+        return id;
+    }
+
+    private UUID insertClosedAt(UUID companyId, String number, UUID createdBy, String closedAtUtc) {
+        UUID id = insertClosedRequest(companyId, number, createdBy, "LARGE", "2026-12-22");
+        jdbc.update("update request set closed_at = ? where id = ?",
+                java.time.OffsetDateTime.parse(closedAtUtc), id);
         return id;
     }
 

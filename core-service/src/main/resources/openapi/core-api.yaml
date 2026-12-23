@@ -2288,6 +2288,14 @@ paths:
           schema:
             type: string
             format: date
+        - name: timezone
+          in: query
+          required: false
+          description: |
+            Часовой пояс пользователя (IANA, например `Asia/Yekaterinburg`), в котором считаются
+            включительные границы `closedFrom`/`closedTo`. Без параметра — UTC.
+          schema:
+            type: string
         - name: segment
           in: query
           required: false
@@ -4213,6 +4221,11 @@ components:
         closedTo:
           type: string
           format: date
+        timezone:
+          type: string
+          description: |
+            Часовой пояс пользователя (IANA, например `Asia/Yekaterinburg`), в котором считаются
+            включительные границы `closedFrom`/`closedTo`. Без параметра — UTC.
     ExportRequestPayload:
       type: object
       description: |
