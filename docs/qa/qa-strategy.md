@@ -73,10 +73,12 @@ Testcontainers берём версии 2.x: версия 1.x не работае
 
 | Событие | Что запускается |
 |---|---|
-| PR и push в `dev` или `main` | `ci.yml`: проверки репозитория, UI, ядра, BFF, fixtures и mocks |
+| PR и push в `dev` или `main` | `ci.yml`: проверки репозитория, UI, ядра, BFF, fixtures и mocks; `dependencies.yml`: проверка зависимостей |
 | Push в `dev`, расписание, ручной запуск на `dev` | `demo.yml`: отдельный DEMO API job и проверка логов; требует Actions secret `DEMO_PASSWORD` |
 | Ручной запуск регрессий | `npx playwright test --project=regression` |
 | Один раз перед защитой | Нагрузка `infra/seed/load-gen` на 20 000 заявок, восстановление из бэкапа, прогон «чистая машина, `compose up`, сквозной сценарий» |
+
+Trivy проверяет npm, Python и Maven. Проверка падает при пустом отчёте или находке уровня CRITICAL.
 
 Перед первым запуском нужно добавить `DEMO_PASSWORD` в Actions secrets. Для запуска по расписанию и вручную workflow должен присутствовать в основной ветке репозитория.
 

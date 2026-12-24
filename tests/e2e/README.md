@@ -43,7 +43,7 @@ unset demo_password
 
 В `ci.yml` запускаются `fixtures` и `mocks`. Отдельный `demo.yml` запускает API-набор при push в `dev`, по расписанию и вручную на `dev`; пароль передаётся Actions secret `DEMO_PASSWORD`. Скрипт изолированно поднимает DEMO, собирает логи `core-service`, BFF и Nginx, запускает `check-demo-logs.py` и сохраняет безопасную сводку без тестовых тел/URL. Сырые логи не загружаются как артефакт.
 
-Для `mocks` адреса можно переопределить через `MOCK_CRM_URL`, `MOCK_BILLING_URL`, `MOCK_REGISTRY_URL` (по умолчанию `localhost:8081`, `8082`, `8083`).
+Для `mocks` адреса можно переопределить через `MOCK_CRM_URL`, `MOCK_BILLING_URL`, `MOCK_REGISTRY_URL` (по умолчанию `localhost:8081`, `8082`, `8083`). Проверка зависимостей выполняется отдельным `.github/workflows/dependencies.yml`.
 
 Для повторной проверки #97–99 на отдельном DEMO передай `DEMO_PASSWORD` и `API_URL` команде `npm run test:regression`. Обычный `npm test` этот набор пропускает. #96 остаётся ручным браузерным сценарием с датами из issue.
 
