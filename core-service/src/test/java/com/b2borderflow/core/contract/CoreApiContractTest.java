@@ -545,6 +545,8 @@ class CoreApiContractTest {
                 "Регистрация компании должна описывать конфликт с активным членством");
         assertTrue(registration.contains("одна компания на аккаунт"),
                 "Контракт регистрации должен фиксировать правило одна компания на аккаунт");
+        assertTrue(registration.contains("REJECTED") && registration.contains("повторная подача"),
+                "Контракт регистрации должен описывать повторную подачу отклонённой компании");
     }
 
     private static void assertInternalTokenOnly(String path, String method) {

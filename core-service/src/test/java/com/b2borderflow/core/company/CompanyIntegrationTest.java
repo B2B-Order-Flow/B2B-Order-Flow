@@ -117,4 +117,83 @@ class CompanyIntegrationTest extends AbstractIntegrationTest {
                         + "and event_type = 'COMPANY_REJECTED'",
                 String.class, owner.getId())).isEqualTo("Документы не подтверждены");
     }
+
+    @Test
+    void ownerResubmitsRejectedCompanyWithCorrectedDataAndKeepsSingleMembership() {
+        AppUser owner = createUser("tatyana", "Татьяна Морозова");
+        createUser("admin", "Администратор", Role.ADMIN);
+        stubRegistry(VALID_INN, false);
+        String ownerToken = login("tatyana");
+        String adminToken = login("admin");
+
+        ApiResponse registered = post("/internal/v1/companies", ownerToken, null, Map.of(
+                "name", "ООО «Ошибочное название»",
+                "inn", VALID_INN,
+                "legalAddress", "г. Екатеринбург, ул. Мира, 10"));
+        assertThat(registered.status()).isEqualTo(201);
+        UUID companyId = UUID.fromString((String) registered.body().get("id"));
+
+        ApiResponse rejected = post("/internal/v1/admin/companies/" + companyId + "/reject",
+                adminToken, Role.ADMIN, Map.of("reason", "ИНН не найден в справочнике клиентов"));
+        assertThat(rejected.status()).isEqualTo(200);
+        assertThat(rejected.body().get("status")).isEqualTo("REJECTED");
+
+        // Владелец исправляет данные и подаёт ту же компанию повторно.
+        Map<String, Object> corrected = Map.of(
+                "name", "ООО «Верное название»",
+                "inn", VALID_INN,
+                "kpp", "772501001",
+                "legalAddress", "г. Екатеринбург, ул. Ленина, 1");
+        ApiResponse resubmitted = post("/internal/v1/companies", ownerToken, Role.CLIENT_OWNER,
+                corrected);
+        assertThat(resubmitted.status()).isEqualTo(201);
+        assertThat(resubmitted.body())
+                .containsEntry("id", companyId.toString())
+                .containsEntry("name", "ООО «Верное название»")
+                .containsEntry("legalAddress", "г. Екатеринбург, ул. Ленина, 1")
+                .containsEntry("kpp", "772501001")
+                .containsEntry("status", "PENDING");
+        assertThat(resubmitted.body().get("rejectReason")).isNull();
+        assertThat(resubmitted.body().get("confirmedAt")).isNull();
+
+        assertThat(jdbc.queryForObject(
+                "select count(*) from company where inn = ?", Integer.class, VALID_INN)).isEqualTo(1);
+        assertThat(jdbc.queryForObject(
+                "select count(*) from company_membership where user_id = ? and company_id = ? "
+                        + "and removed_at is null",
+                Integer.class, owner.getId(), companyId)).isEqualTo(1);
+        assertThat(jdbc.queryForObject(
+                "select count(*) from company_membership where user_id = ?",
+                Integer.class, owner.getId())).isEqualTo(1);
+        assertThat(jdbc.queryForObject(
+                "select count(*) from membership_role mr join company_membership cm "
+                        + "on cm.id = mr.membership_id where cm.company_id = ? and cm.user_id = ? "
+                        + "and mr.role = 'CLIENT_OWNER' and cm.removed_at is null",
+                Integer.class, companyId, owner.getId())).isEqualTo(1);
+        assertThat(jdbc.queryForObject(
+                "select count(*) from audit_log where entity_id = ? and action = 'COMPANY_REGISTERED'",
+                Integer.class, companyId)).isEqualTo(1);
+        assertThat(jdbc.queryForObject(
+                "select count(*) from audit_log where entity_id = ? and action = 'COMPANY_RESUBMITTED' "
+                        + "and from_status = 'REJECTED' and to_status = 'PENDING'",
+                Integer.class, companyId)).isEqualTo(1);
+        Map<String, Object> resubmitAudit = jdbc.queryForMap(
+                "select actor_id, company_id, details->>'previousRejectReason' as reason from audit_log "
+                        + "where entity_id = ? and action = 'COMPANY_RESUBMITTED'", companyId);
+        assertThat(resubmitAudit.get("actor_id")).isEqualTo(owner.getId());
+        assertThat(resubmitAudit.get("company_id")).isEqualTo(companyId);
+        assertThat(resubmitAudit.get("reason")).isEqualTo("ИНН не найден в справочнике клиентов");
+
+        // Пока компания снова на подтверждении, второе членство не создаётся.
+        ApiResponse whilePending = post("/internal/v1/companies", ownerToken, Role.CLIENT_OWNER,
+                corrected);
+        assertThat(whilePending.status()).isEqualTo(409);
+        assertThat(whilePending.body().get("code")).isEqualTo("USER_ALREADY_IN_COMPANY");
+
+        // Исправленную компанию можно снова подтвердить.
+        ApiResponse confirmed = post("/internal/v1/admin/companies/" + companyId + "/confirm",
+                adminToken, Role.ADMIN, Map.of("comment", "Данные исправлены"));
+        assertThat(confirmed.status()).isEqualTo(200);
+        assertThat(confirmed.body().get("status")).isEqualTo("ACTIVE");
+    }
 }
