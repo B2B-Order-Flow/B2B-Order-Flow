@@ -539,6 +539,12 @@ class CoreApiContractTest {
             assertTrue(String.valueOf(schema(schemaName).get("description")).contains("повтор"),
                     "Описание " + schemaName + " должно фиксировать поведение при повторе роли");
         }
+
+        String registration = String.valueOf(operation("/internal/v1/companies", "post").get("description"));
+        assertTrue(registration.contains("USER_ALREADY_IN_COMPANY"),
+                "Регистрация компании должна описывать конфликт с активным членством");
+        assertTrue(registration.contains("одна компания на аккаунт"),
+                "Контракт регистрации должен фиксировать правило одна компания на аккаунт");
     }
 
     private static void assertInternalTokenOnly(String path, String method) {

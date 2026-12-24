@@ -20,6 +20,9 @@ import org.junit.jupiter.api.Test;
 /** SC-00 (шаги 4–6) и EC-17: управление сотрудниками компании. */
 class CompanyMemberIntegrationTest extends AbstractIntegrationTest {
 
+    /** Валидный ИНН для регистрации новой компании через API. */
+    private static final String REGISTRATION_INN = "770112345127";
+
     private static String membersPath(UUID companyId) {
         return "/internal/v1/companies/" + companyId + "/members";
     }
@@ -577,6 +580,87 @@ class CompanyMemberIntegrationTest extends AbstractIntegrationTest {
                     String.class, company.getId(), owner.getId());
             assertThat(finalRoles).hasSize(2).contains("CLIENT_OWNER");
             assertThat(finalRoles).containsAnyOf("CLIENT_ADMIN", "CLIENT_REQUESTER");
+        }
+    }
+
+    @Test
+    void userWithActiveMembershipCannotRegisterCompany() {
+        AppUser owner = createUser("owner", "Владелец");
+        Company company = createCompany("ООО «Основная»", "7701234567", CompanyStatus.ACTIVE, owner);
+        AppUser employee = createUser("employee", "Сотрудник");
+        String ownerToken = login("owner");
+        assertThat(post(membersPath(company.getId()), ownerToken, Role.CLIENT_OWNER,
+                Map.of("login", "employee", "roles", List.of("CLIENT_REQUESTER"))).status())
+                .isEqualTo(201);
+        String employeeToken = login("employee");
+        stubRegistry(REGISTRATION_INN, false);
+
+        ApiResponse registration = post("/internal/v1/companies", employeeToken,
+                Role.CLIENT_REQUESTER, Map.of(
+                        "name", "ООО «Вторая»",
+                        "inn", REGISTRATION_INN,
+                        "legalAddress", "г. Екатеринбург, ул. Мира, 1"));
+
+        assertThat(registration.status()).isEqualTo(409);
+        assertThat(registration.body().get("code")).isEqualTo("USER_ALREADY_IN_COMPANY");
+        assertThat(jdbc.queryForObject(
+                "select count(*) from company where inn = ?", Integer.class, REGISTRATION_INN))
+                .isZero();
+        assertThat(jdbc.queryForObject(
+                "select count(*) from company_membership where user_id = ? and removed_at is null",
+                Integer.class, employee.getId())).isEqualTo(1);
+        assertThat(jdbc.queryForObject(
+                "select count(*) from audit_log where action = 'COMPANY_REGISTERED' and actor_id = ?",
+                Integer.class, employee.getId())).isZero();
+    }
+
+    @Test
+    void concurrentCompanyRegistrationAndMemberAddLeaveSingleMembership() throws Exception {
+        AppUser owner = createUser("owner", "Владелец");
+        Company company = createCompany("ООО «Основная»", "7701234567", CompanyStatus.ACTIVE, owner);
+        AppUser guest = createUser("guest", "Гость");
+        String ownerToken = login("owner");
+        String guestToken = login("guest");
+        stubRegistry(REGISTRATION_INN, false);
+
+        List<Callable<ApiResponse>> calls = List.of(
+                () -> post("/internal/v1/companies", guestToken, null,
+                        Map.of("name", "ООО «Новая»",
+                                "inn", REGISTRATION_INN,
+                                "legalAddress", "г. Екатеринбург, ул. Мира, 1")),
+                () -> post(membersPath(company.getId()), ownerToken, Role.CLIENT_OWNER,
+                        Map.of("login", "guest", "roles", List.of("CLIENT_REQUESTER"))));
+
+        List<ApiResponse> responses = concurrently(calls);
+        ApiResponse registration = responses.get(0);
+        ApiResponse adding = responses.get(1);
+        assertThat(List.of(registration.status(), adding.status()))
+                .containsExactlyInAnyOrder(201, 409);
+        ApiResponse conflict = registration.status() == 409 ? registration : adding;
+        assertThat(conflict.body().get("code")).isEqualTo("USER_ALREADY_IN_COMPANY");
+
+        assertThat(jdbc.queryForObject(
+                "select count(*) from company_membership where user_id = ? and removed_at is null",
+                Integer.class, guest.getId())).isEqualTo(1);
+        assertThat(jdbc.queryForObject(
+                "select count(*) from company_membership where user_id = ?",
+                Integer.class, guest.getId())).isEqualTo(1);
+        int registeredCompanies = jdbc.queryForObject(
+                "select count(*) from company where inn = ?", Integer.class, REGISTRATION_INN);
+        if (registration.status() == 201) {
+            assertThat(registeredCompanies).isEqualTo(1);
+            UUID registeredCompanyId = UUID.fromString((String) registration.body().get("id"));
+            assertThat(jdbc.queryForObject(
+                    "select company_id from company_membership where user_id = ? and removed_at is null",
+                    UUID.class, guest.getId())).isEqualTo(registeredCompanyId);
+        } else {
+            assertThat(registeredCompanies).isZero();
+            assertThat(jdbc.queryForObject(
+                    "select company_id from company_membership where user_id = ? and removed_at is null",
+                    UUID.class, guest.getId())).isEqualTo(company.getId());
+            assertThat(jdbc.queryForObject(
+                    "select count(*) from audit_log where action = 'COMPANY_REGISTERED' and actor_id = ?",
+                    Integer.class, guest.getId())).isZero();
         }
     }
 
