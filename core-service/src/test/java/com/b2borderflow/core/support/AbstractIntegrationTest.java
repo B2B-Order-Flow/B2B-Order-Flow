@@ -230,6 +230,14 @@ public abstract class AbstractIntegrationTest {
         return request(HttpMethod.GET, path, authorizedHeaders(accessToken, role), null);
     }
 
+    protected ApiResponse put(String path, String accessToken, Role role, Object body) {
+        return request(HttpMethod.PUT, path, authorizedHeaders(accessToken, role), body);
+    }
+
+    protected ApiResponse delete(String path, String accessToken, Role role) {
+        return request(HttpMethod.DELETE, path, authorizedHeaders(accessToken, role), null);
+    }
+
     protected String login(String login) {
         ApiResponse response = request(HttpMethod.POST, "/internal/v1/auth/login",
                 internalHeaders(), Map.of("login", login, "password", PASSWORD));
