@@ -189,7 +189,7 @@ public class CompanyService {
             throw alreadyInCompany();
         }
         CompanyMembership membership = activeMemberships.get(0);
-        Company company = companyRepository.findById(membership.getCompanyId()).orElse(null);
+        Company company = companyRepository.findByIdForUpdate(membership.getCompanyId()).orElse(null);
         boolean owner = membershipRoleRepository.findByIdMembershipId(membership.getId()).stream()
                 .anyMatch(role -> role.getId().getRole() == Role.CLIENT_OWNER);
         if (company == null || company.getStatus() != CompanyStatus.REJECTED || !owner) {
@@ -277,7 +277,7 @@ public class CompanyService {
         CurrentUser actor = currentUserProvider.current();
         actor.requireAnyRole(Role.ADMIN);
 
-        Company company = companyRepository.findById(companyId)
+        Company company = companyRepository.findByIdForUpdate(companyId)
                 .orElseThrow(() -> ApiException.notFound("Компания не найдена"));
         requirePending(company);
 
@@ -306,7 +306,7 @@ public class CompanyService {
         CurrentUser actor = currentUserProvider.current();
         actor.requireAnyRole(Role.ADMIN);
 
-        Company company = companyRepository.findById(companyId)
+        Company company = companyRepository.findByIdForUpdate(companyId)
                 .orElseThrow(() -> ApiException.notFound("Компания не найдена"));
         requirePending(company);
 

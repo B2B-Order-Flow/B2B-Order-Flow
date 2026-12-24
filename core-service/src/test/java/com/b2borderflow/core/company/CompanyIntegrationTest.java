@@ -7,9 +7,16 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.b2borderflow.core.domain.Role;
 import com.b2borderflow.core.support.AbstractIntegrationTest;
 import com.b2borderflow.core.user.AppUser;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 
 /** SC-00: регистрация компании, проверка ИНН и подтверждение администратором. */
@@ -195,5 +202,61 @@ class CompanyIntegrationTest extends AbstractIntegrationTest {
                 adminToken, Role.ADMIN, Map.of("comment", "Данные исправлены"));
         assertThat(confirmed.status()).isEqualTo(200);
         assertThat(confirmed.body().get("status")).isEqualTo("ACTIVE");
+    }
+
+    @Test
+    void concurrentAdminDecisionsDoNotOverwriteEachOther() throws Exception {
+        AppUser owner = createUser("owner", "Владелец");
+        Company company = createCompany("ООО «Вектор»", "7811001128", CompanyStatus.PENDING, owner);
+        createUser("admin", "Администратор", Role.ADMIN);
+        String adminToken = login("admin");
+
+        List<Callable<ApiResponse>> calls = List.of(
+                () -> post("/internal/v1/admin/companies/" + company.getId() + "/confirm",
+                        adminToken, Role.ADMIN, Map.of("comment", "Подтверждено")),
+                () -> post("/internal/v1/admin/companies/" + company.getId() + "/reject",
+                        adminToken, Role.ADMIN, Map.of("reason", "Отклонено")));
+
+        List<ApiResponse> responses = concurrently(calls);
+        assertThat(responses).extracting(ApiResponse::status).containsExactlyInAnyOrder(200, 409);
+        ApiResponse conflict = responses.stream()
+                .filter(response -> response.status() == 409)
+                .findFirst()
+                .orElseThrow();
+        assertThat(conflict.body().get("code")).isEqualTo("ILLEGAL_TRANSITION");
+        ApiResponse winner = responses.stream()
+                .filter(response -> response.status() == 200)
+                .findFirst()
+                .orElseThrow();
+        String expectedStatus = String.valueOf(winner.body().get("status"));
+        assertThat(expectedStatus).isIn("ACTIVE", "REJECTED");
+        assertThat(jdbc.queryForObject("select status from company where id = ?",
+                String.class, company.getId())).isEqualTo(expectedStatus);
+    }
+
+    /** Запускает запросы одновременно, чтобы воспроизвести конкурентную запись. */
+    private static List<ApiResponse> concurrently(List<Callable<ApiResponse>> calls) throws Exception {
+        ExecutorService executor = Executors.newFixedThreadPool(calls.size());
+        try {
+            CountDownLatch ready = new CountDownLatch(calls.size());
+            CountDownLatch start = new CountDownLatch(1);
+            List<Future<ApiResponse>> futures = new ArrayList<>();
+            for (Callable<ApiResponse> call : calls) {
+                futures.add(executor.submit(() -> {
+                    ready.countDown();
+                    start.await(10, TimeUnit.SECONDS);
+                    return call.call();
+                }));
+            }
+            assertThat(ready.await(10, TimeUnit.SECONDS)).isTrue();
+            start.countDown();
+            List<ApiResponse> responses = new ArrayList<>();
+            for (Future<ApiResponse> future : futures) {
+                responses.add(future.get(30, TimeUnit.SECONDS));
+            }
+            return responses;
+        } finally {
+            executor.shutdownNow();
+        }
     }
 }

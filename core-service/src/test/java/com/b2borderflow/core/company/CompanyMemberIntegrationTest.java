@@ -185,6 +185,14 @@ class CompanyMemberIntegrationTest extends AbstractIntegrationTest {
         assertThat((List<?>) profile.body().get("companyRoles")).isEmpty();
         assertThat((List<?>) profile.body().get("companies")).isEmpty();
 
+        // /me — операция без активной роли: устаревший X-Active-Role не мешает перечитать профиль
+        for (Role staleRole : List.of(Role.CLIENT_REQUESTER, Role.CLIENT_ADMIN)) {
+            ApiResponse profileWithStaleRole = get("/internal/v1/me", irinaToken, staleRole);
+            assertThat(profileWithStaleRole.status()).isEqualTo(200);
+            assertThat((List<?>) profileWithStaleRole.body().get("companyRoles")).isEmpty();
+            assertThat((List<?>) profileWithStaleRole.body().get("companies")).isEmpty();
+        }
+
         ApiResponse stillAvailable = get("/internal/v1/requests/" + requestId, ownerToken, Role.CLIENT_OWNER);
         assertThat(stillAvailable.status()).isEqualTo(200);
         assertThat(jdbc.queryForObject(
@@ -500,12 +508,22 @@ class CompanyMemberIntegrationTest extends AbstractIntegrationTest {
                 Map.of("roles", List.of("CLIENT_ADMIN"))).status()).isEqualTo(200);
         ApiResponse newlyAdmin = get(membersPath(company.getId()), ivanToken, Role.CLIENT_ADMIN);
         assertThat(newlyAdmin.status()).isEqualTo(200);
+        ApiResponse meWithStaleRequester = get("/internal/v1/me", ivanToken, Role.CLIENT_REQUESTER);
+        assertThat(meWithStaleRequester.status()).isEqualTo(200);
+        @SuppressWarnings("unchecked")
+        List<String> rolesAfterPromotion = (List<String>) meWithStaleRequester.body().get("companyRoles");
+        assertThat(rolesAfterPromotion).containsExactly("CLIENT_ADMIN");
 
         assertThat(put(rolesPath(company.getId(), ivan.getId()), ownerToken, Role.CLIENT_OWNER,
                 Map.of("roles", List.of("CLIENT_REQUESTER"))).status()).isEqualTo(200);
         ApiResponse adminRoleRemoved = get(membersPath(company.getId()), ivanToken, Role.CLIENT_ADMIN);
         assertThat(adminRoleRemoved.status()).isEqualTo(403);
         assertThat(adminRoleRemoved.body().get("code")).isEqualTo("ACCESS_DENIED");
+        ApiResponse meWithStaleAdmin = get("/internal/v1/me", ivanToken, Role.CLIENT_ADMIN);
+        assertThat(meWithStaleAdmin.status()).isEqualTo(200);
+        @SuppressWarnings("unchecked")
+        List<String> rolesAfterDemotion = (List<String>) meWithStaleAdmin.body().get("companyRoles");
+        assertThat(rolesAfterDemotion).containsExactly("CLIENT_REQUESTER");
 
         // администратор может сменить собственные роли; это не отзыв членства
         String sofiaToken = login("sofia");
@@ -515,6 +533,11 @@ class CompanyMemberIntegrationTest extends AbstractIntegrationTest {
         ApiResponse formerAdmin = get(membersPath(company.getId()), sofiaToken, Role.CLIENT_ADMIN);
         assertThat(formerAdmin.status()).isEqualTo(403);
         assertThat(formerAdmin.body().get("code")).isEqualTo("ACCESS_DENIED");
+        ApiResponse meWithStaleAdminForSofia = get("/internal/v1/me", sofiaToken, Role.CLIENT_ADMIN);
+        assertThat(meWithStaleAdminForSofia.status()).isEqualTo(200);
+        @SuppressWarnings("unchecked")
+        List<String> sofiaRoles = (List<String>) meWithStaleAdminForSofia.body().get("companyRoles");
+        assertThat(sofiaRoles).containsExactly("CLIENT_REQUESTER");
     }
 
     @Test

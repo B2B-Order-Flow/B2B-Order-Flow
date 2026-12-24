@@ -131,7 +131,7 @@ public class GlobalExceptionHandler {
                                                                HttpServletRequest request) {
         log.warn("Конфликт блокировок, correlationId={}", CorrelationId.current(), ex);
         return response(ErrorCode.CONFLICT,
-                "Действие конфликтует с параллельным изменением. Повторите запрос", List.of(), request);
+                "Действие конфликтует с параллельным изменением", List.of(), request);
     }
 
     @ExceptionHandler(AccessDeniedException.class)

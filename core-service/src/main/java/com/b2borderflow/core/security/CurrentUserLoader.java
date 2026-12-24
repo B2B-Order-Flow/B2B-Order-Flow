@@ -83,14 +83,14 @@ public class CurrentUserLoader {
             allRoles.add(operatorRole.getId().getRole());
         }
 
-        if (requestedRole != null && !allRoles.contains(requestedRole)) {
-            if (requestedRole.isClientRole()
-                    && membershipRoleRepository.countRevokedRole(user.getId(), requestedRole) > 0) {
-                throw new ApiException(ErrorCode.MEMBERSHIP_REVOKED,
-                        "Доступ по членству в компании отозван");
-            }
-            throw ApiException.accessDenied("У пользователя нет роли " + requestedRole);
-        }
+        // Устаревший X-Active-Role не отклоняем здесь: role-agnostic операции
+        // (GET /me, уведомления) должны работать и позволять перечитать профиль.
+        // Для операций с ролью effectiveActiveRole() вернёт ACCESS_DENIED
+        // или MEMBERSHIP_REVOKED, если роль была отозвана удалением сотрудника.
+        boolean requestedRoleRevoked = requestedRole != null
+                && !allRoles.contains(requestedRole)
+                && requestedRole.isClientRole()
+                && membershipRoleRepository.countRevokedRole(user.getId(), requestedRole) > 0;
 
         boolean membershipRevoked = allRoles.isEmpty()
                 && membershipRepository.existsByUserIdAndRemovedAtIsNotNull(user.getId());
@@ -104,7 +104,8 @@ public class CurrentUserLoader {
                 userMemberships,
                 tokenCompanyId,
                 requestedRole,
-                membershipRevoked);
+                membershipRevoked,
+                requestedRoleRevoked);
     }
 
     /** Проверка, что пользователь остался активным и имеет роль, не доверяя токену. */
