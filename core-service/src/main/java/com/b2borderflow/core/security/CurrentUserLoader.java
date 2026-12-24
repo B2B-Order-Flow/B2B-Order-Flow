@@ -84,8 +84,16 @@ public class CurrentUserLoader {
         }
 
         if (requestedRole != null && !allRoles.contains(requestedRole)) {
+            if (requestedRole.isClientRole()
+                    && membershipRoleRepository.countRevokedRole(user.getId(), requestedRole) > 0) {
+                throw new ApiException(ErrorCode.MEMBERSHIP_REVOKED,
+                        "Доступ по членству в компании отозван");
+            }
             throw ApiException.accessDenied("У пользователя нет роли " + requestedRole);
         }
+
+        boolean membershipRevoked = allRoles.isEmpty()
+                && membershipRepository.existsByUserIdAndRemovedAtIsNotNull(user.getId());
 
         return new CurrentUser(
                 user.getId(),
@@ -95,7 +103,8 @@ public class CurrentUserLoader {
                 allRoles,
                 userMemberships,
                 tokenCompanyId,
-                requestedRole);
+                requestedRole,
+                membershipRevoked);
     }
 
     /** Проверка, что пользователь остался активным и имеет роль, не доверяя токену. */

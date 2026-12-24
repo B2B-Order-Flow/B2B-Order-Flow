@@ -1,6 +1,7 @@
 package com.b2borderflow.core.api.support;
 
 import com.b2borderflow.core.api.model.CompanyStatus;
+import com.b2borderflow.core.api.model.CompanyRole;
 import com.b2borderflow.core.api.model.ContractType;
 import com.b2borderflow.core.api.model.OfferStatus;
 import com.b2borderflow.core.api.model.Role;
@@ -24,6 +25,10 @@ public final class ApiEnums {
 
     public static CompanyStatus companyStatus(com.b2borderflow.core.company.CompanyStatus value) {
         return value == null ? null : CompanyStatus.valueOf(value.name());
+    }
+
+    public static CompanyRole companyRole(com.b2borderflow.core.domain.Role value) {
+        return value == null ? null : CompanyRole.valueOf(value.name());
     }
 
     public static com.b2borderflow.core.api.model.RequestStatus requestStatus(

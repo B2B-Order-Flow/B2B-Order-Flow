@@ -14,5 +14,9 @@ public interface CompanyMembershipRepository extends JpaRepository<CompanyMember
 
     List<CompanyMembership> findByCompanyIdInAndRemovedAtIsNull(Collection<UUID> companyIds);
 
+    List<CompanyMembership> findByCompanyIdAndRemovedAtIsNullOrderByAddedAtAsc(UUID companyId);
+
+    boolean existsByUserIdAndRemovedAtIsNotNull(UUID userId);
+
     long countByUserIdAndRemovedAtIsNull(UUID userId);
 }
