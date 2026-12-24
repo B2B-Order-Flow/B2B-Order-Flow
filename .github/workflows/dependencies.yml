@@ -1,0 +1,80 @@
+name: Проверка зависимостей
+
+on:
+  pull_request:
+    branches: [dev, main]
+  push:
+    branches: [dev, main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dependencies-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  scan:
+    name: Критические зависимости
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Собрать списки зависимостей
+        shell: bash
+        run: |
+          set -euo pipefail
+          reports="$RUNNER_TEMP/dependency-reports"
+          mkdir -p "$reports"/{ui,e2e,pip,trivy}
+          cp ui/package{,-lock}.json "$reports/ui/"
+          cp tests/e2e/package{,-lock}.json "$reports/e2e/"
+          (
+            cd core-service
+            ./mvnw -B org.cyclonedx:cyclonedx-maven-plugin:2.9.1:makeAggregateBom \
+              -DincludeTestScope=true -DoutputFormat=json
+            cp target/bom.json "$reports/bom.json"
+          )
+          python -m venv "$RUNNER_TEMP/bff-venv"
+          "$RUNNER_TEMP/bff-venv/bin/python" -m pip install -r bff-gateway/requirements-dev.txt
+          "$RUNNER_TEMP/bff-venv/bin/python" -m pip freeze > "$reports/pip/requirements.txt"
+
+      - name: Проверить зависимости, включая тестовые
+        shell: bash
+        run: |
+          set -euo pipefail
+          reports="$RUNNER_TEMP/dependency-reports"
+          image=aquasec/trivy:0.69.3
+          trivy=(docker run --rm -v "$reports:/work" "$image")
+          options=(--cache-dir /work/cache --list-all-pkgs --severity CRITICAL --format json)
+          for name in ui e2e pip; do
+            "${trivy[@]}" fs --scanners vuln --include-dev-deps --offline-scan "${options[@]}" \
+              --output "/work/trivy/$name.json" "/work/$name"
+          done
+          "${trivy[@]}" sbom "${options[@]}" --output /work/trivy/maven.json /work/bom.json
+
+          for name in ui e2e pip maven; do
+            jq -e --arg name "$name" '
+              [.Results[].Packages[]?] as $packages |
+              [.Results[].Vulnerabilities[]? | select(.Severity == "CRITICAL")] as $critical |
+              {name: $name, packages: ($packages | length), critical: ($critical | length)},
+              (.SchemaVersion == 2 and ($packages | length) > 0 and ($critical | length) == 0)
+            ' "$reports/trivy/$name.json"
+          done
+
+      - name: Сохранить отчёты
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dependency-scan-reports
+          path: ${{ runner.temp }}/dependency-reports/trivy/*.json
+          retention-days: 7
+          if-no-files-found: error
