@@ -530,6 +530,15 @@ class CoreApiContractTest {
                 asMap(asMap(properties("UpdateCompanyMemberRolesRequest").get("roles"),
                         "UpdateCompanyMemberRolesRequest.roles").get("items"),
                         "UpdateCompanyMemberRolesRequest.roles.items").get("$ref"));
+
+        // uniqueItems свернул бы повторы в Set до валидации; контракт обещает 422.
+        for (String schemaName : List.of("AddCompanyMemberRequest", "UpdateCompanyMemberRolesRequest")) {
+            Map<String, Object> roles = asMap(properties(schemaName).get("roles"), schemaName + ".roles");
+            assertFalse(Boolean.TRUE.equals(roles.get("uniqueItems")),
+                    schemaName + ".roles не должен иметь uniqueItems: повторы ролей дают 422");
+            assertTrue(String.valueOf(schema(schemaName).get("description")).contains("повтор"),
+                    "Описание " + schemaName + " должно фиксировать поведение при повторе роли");
+        }
     }
 
     private static void assertInternalTokenOnly(String path, String method) {

@@ -5,9 +5,16 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.b2borderflow.core.domain.Role;
 import com.b2borderflow.core.support.AbstractIntegrationTest;
 import com.b2borderflow.core.user.AppUser;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 
 /** SC-00 (шаги 4–6) и EC-17: управление сотрудниками компании. */
@@ -380,6 +387,18 @@ class CompanyMemberIntegrationTest extends AbstractIntegrationTest {
         assertThat(otherCompany.body().get("code")).isEqualTo("USER_ALREADY_IN_COMPANY");
 
         AppUser colleague = createUser("colleague", "Коллега");
+        ApiResponse duplicateRoles = post(membersPath(company.getId()), ownerToken, Role.CLIENT_OWNER,
+                Map.of("login", "colleague",
+                        "roles", List.of("CLIENT_ADMIN", "CLIENT_ADMIN")));
+        assertThat(duplicateRoles.status()).isEqualTo(422);
+        assertThat(duplicateRoles.body().get("code")).isEqualTo("VALIDATION_FAILED");
+        assertThat(violations(duplicateRoles))
+                .anySatisfy(violation -> assertThat(violation)
+                        .containsEntry("field", "roles")
+                        .containsEntry("code", "DUPLICATE"));
+        assertThat(jdbc.queryForObject(
+                "select count(*) from company_membership where company_id = ? and user_id = ?",
+                Integer.class, company.getId(), colleague.getId())).isZero();
         ApiResponse added = post(membersPath(company.getId()), ownerToken, Role.CLIENT_OWNER,
                 Map.of("login", "colleague", "roles", List.of("CLIENT_REQUESTER")));
         assertThat(added.status()).isEqualTo(201);
@@ -392,6 +411,19 @@ class CompanyMemberIntegrationTest extends AbstractIntegrationTest {
                 Role.CLIENT_OWNER, Map.of("roles", List.of()));
         assertThat(emptyRoleUpdate.status()).isEqualTo(422);
         assertThat(emptyRoleUpdate.body().get("code")).isEqualTo("VALIDATION_FAILED");
+
+        ApiResponse duplicateRoleUpdate = put(rolesPath(company.getId(), colleague.getId()), ownerToken,
+                Role.CLIENT_OWNER, Map.of("roles", List.of("CLIENT_ADMIN", "CLIENT_ADMIN")));
+        assertThat(duplicateRoleUpdate.status()).isEqualTo(422);
+        assertThat(duplicateRoleUpdate.body().get("code")).isEqualTo("VALIDATION_FAILED");
+        assertThat(violations(duplicateRoleUpdate))
+                .anySatisfy(violation -> assertThat(violation)
+                        .containsEntry("field", "roles")
+                        .containsEntry("code", "DUPLICATE"));
+        assertThat(jdbc.queryForList(
+                "select mr.role from membership_role mr join company_membership cm on cm.id = mr.membership_id "
+                        + "where cm.company_id = ? and cm.user_id = ? and cm.removed_at is null",
+                String.class, company.getId(), colleague.getId())).containsExactly("CLIENT_REQUESTER");
 
         ApiResponse malformedId = get("/internal/v1/companies/not-a-uuid/members", ownerToken,
                 Role.CLIENT_OWNER);
@@ -480,6 +512,98 @@ class CompanyMemberIntegrationTest extends AbstractIntegrationTest {
         ApiResponse formerAdmin = get(membersPath(company.getId()), sofiaToken, Role.CLIENT_ADMIN);
         assertThat(formerAdmin.status()).isEqualTo(403);
         assertThat(formerAdmin.body().get("code")).isEqualTo("ACCESS_DENIED");
+    }
+
+    @Test
+    void concurrentAddToTwoCompaniesLeavesSingleActiveMembership() throws Exception {
+        for (int round = 0; round < 3; round++) {
+            AppUser ownerA = createUser("owner.a" + round, "Владелец А " + round);
+            Company companyA = createCompany("ООО «Альфа " + round + "»", "770123456" + round,
+                    CompanyStatus.ACTIVE, ownerA);
+            AppUser ownerB = createUser("owner.b" + round, "Владелец Б " + round);
+            Company companyB = createCompany("ООО «Бета " + round + "»", "780123456" + round,
+                    CompanyStatus.ACTIVE, ownerB);
+            String login = "target" + round;
+            AppUser target = createUser(login, "Новый сотрудник " + round);
+            String tokenA = login("owner.a" + round);
+            String tokenB = login("owner.b" + round);
+
+            List<Callable<ApiResponse>> calls = List.of(
+                    () -> post(membersPath(companyA.getId()), tokenA, Role.CLIENT_OWNER,
+                            Map.of("login", login, "roles", List.of("CLIENT_REQUESTER"))),
+                    () -> post(membersPath(companyB.getId()), tokenB, Role.CLIENT_OWNER,
+                            Map.of("login", login, "roles", List.of("CLIENT_REQUESTER"))));
+
+            List<ApiResponse> responses = concurrently(calls);
+            assertThat(responses).extracting(ApiResponse::status)
+                    .containsExactlyInAnyOrder(201, 409);
+            ApiResponse conflict = responses.stream()
+                    .filter(response -> response.status() == 409)
+                    .findFirst()
+                    .orElseThrow();
+            assertThat(conflict.body().get("code")).isEqualTo("USER_ALREADY_IN_COMPANY");
+            assertThat(jdbc.queryForObject(
+                    "select count(*) from company_membership where user_id = ? and removed_at is null",
+                    Integer.class, target.getId())).isEqualTo(1);
+            assertThat(jdbc.queryForObject(
+                    "select count(*) from company_membership where user_id = ?",
+                    Integer.class, target.getId())).isEqualTo(1);
+            assertThat(jdbc.queryForObject(
+                    "select count(*) from audit_log where action = 'COMPANY_MEMBER_ADDED' "
+                            + "and entity_id = ?",
+                    Integer.class, target.getId())).isEqualTo(1);
+        }
+    }
+
+    @Test
+    void concurrentRoleUpdatesReplaceWholeSetAndDoNotMerge() throws Exception {
+        for (int round = 0; round < 3; round++) {
+            AppUser owner = createUser("owner" + round, "Владелец " + round);
+            Company company = createCompany("ООО «Параллель " + round + "»", "770123456" + round,
+                    CompanyStatus.ACTIVE, owner);
+            String token = login("owner" + round);
+
+            List<Callable<ApiResponse>> calls = List.of(
+                    () -> put(rolesPath(company.getId(), owner.getId()), token, Role.CLIENT_OWNER,
+                            Map.of("roles", List.of("CLIENT_OWNER", "CLIENT_ADMIN"))),
+                    () -> put(rolesPath(company.getId(), owner.getId()), token, Role.CLIENT_OWNER,
+                            Map.of("roles", List.of("CLIENT_OWNER", "CLIENT_REQUESTER"))));
+
+            List<ApiResponse> responses = concurrently(calls);
+            assertThat(responses).extracting(ApiResponse::status).containsOnly(200);
+            List<String> finalRoles = jdbc.queryForList(
+                    "select mr.role from membership_role mr join company_membership cm on cm.id = mr.membership_id "
+                            + "where cm.company_id = ? and cm.user_id = ? and cm.removed_at is null",
+                    String.class, company.getId(), owner.getId());
+            assertThat(finalRoles).hasSize(2).contains("CLIENT_OWNER");
+            assertThat(finalRoles).containsAnyOf("CLIENT_ADMIN", "CLIENT_REQUESTER");
+        }
+    }
+
+    /** Запускает запросы одновременно, чтобы воспроизвести конкурентную запись. */
+    private static List<ApiResponse> concurrently(List<Callable<ApiResponse>> calls) throws Exception {
+        ExecutorService executor = Executors.newFixedThreadPool(calls.size());
+        try {
+            CountDownLatch ready = new CountDownLatch(calls.size());
+            CountDownLatch start = new CountDownLatch(1);
+            List<Future<ApiResponse>> futures = new ArrayList<>();
+            for (Callable<ApiResponse> call : calls) {
+                futures.add(executor.submit(() -> {
+                    ready.countDown();
+                    start.await(10, TimeUnit.SECONDS);
+                    return call.call();
+                }));
+            }
+            assertThat(ready.await(10, TimeUnit.SECONDS)).isTrue();
+            start.countDown();
+            List<ApiResponse> responses = new ArrayList<>();
+            for (Future<ApiResponse> future : futures) {
+                responses.add(future.get(30, TimeUnit.SECONDS));
+            }
+            return responses;
+        } finally {
+            executor.shutdownNow();
+        }
     }
 
     @SuppressWarnings("unchecked")
