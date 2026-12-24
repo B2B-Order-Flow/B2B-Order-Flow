@@ -107,7 +107,9 @@ public class CompanyMemberService {
             throw ApiException.validation("Проверьте данные добавляемого сотрудника", violations);
         }
 
-        AppUser user = userRepository.findByLoginIgnoreCaseAndActiveTrue(login)
+        // Блокировка строки аккаунта сериализует добавления одного пользователя
+        // в разные компании: второе увидит уже закоммиченное членство и получит 409.
+        AppUser user = userRepository.findActiveByLoginForUpdate(login)
                 .orElseThrow(() -> new ApiException(ErrorCode.USER_NOT_FOUND,
                         "Пользователь с таким логином не найден",
                         List.of(new Violation("login", "NOT_FOUND",
@@ -159,7 +161,7 @@ public class CompanyMemberService {
             throw ApiException.validation("Проверьте роли сотрудника", violations);
         }
 
-        CompanyMembership membership = requireMember(companyId, userId);
+        CompanyMembership membership = requireMemberForUpdate(companyId, userId);
         Set<Role> currentRoles = rolesOf(membership.getId());
         assertRolesAssignable(activeRole, currentRoles, requestedRoles);
 
@@ -198,7 +200,7 @@ public class CompanyMemberService {
         Role activeRole = actor.requireAnyRole(Role.CLIENT_OWNER, Role.CLIENT_ADMIN);
         requireActiveCompany(actor, activeRole, companyId);
 
-        CompanyMembership membership = requireMember(companyId, userId);
+        CompanyMembership membership = requireMemberForUpdate(companyId, userId);
         Set<Role> currentRoles = rolesOf(membership.getId());
         if (currentRoles.contains(Role.CLIENT_OWNER)) {
             if (activeRole == Role.CLIENT_ADMIN) {
@@ -238,8 +240,12 @@ public class CompanyMemberService {
         }
     }
 
-    private CompanyMembership requireMember(UUID companyId, UUID userId) {
-        return membershipRepository.findFirstByUserIdAndCompanyIdAndRemovedAtIsNull(userId, companyId)
+    /**
+     * Блокирует активное членство до конца транзакции, чтобы параллельные PUT ролей
+     * и удаление выполнялись последовательно и не оставляли объединение ролей.
+     */
+    private CompanyMembership requireMemberForUpdate(UUID companyId, UUID userId) {
+        return membershipRepository.findActiveForUpdate(companyId, userId)
                 .orElseThrow(() -> ApiException.notFound("Участник компании не найден"));
     }
 
@@ -269,7 +275,7 @@ public class CompanyMemberService {
         }
     }
 
-    private static Set<Role> requestedRoles(Set<CompanyRole> apiRoles, List<Violation> violations) {
+    private static Set<Role> requestedRoles(List<CompanyRole> apiRoles, List<Violation> violations) {
         Set<Role> result = EnumSet.noneOf(Role.class);
         if (apiRoles == null || apiRoles.isEmpty()) {
             violations.add(new Violation("roles", "REQUIRED", "Назначьте хотя бы одну роль компании"));

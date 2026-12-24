@@ -47,6 +47,8 @@ info:
     `USER_NOT_FOUND` (422), `MEMBER_ALREADY_EXISTS` (409), `USER_ALREADY_IN_COMPANY` (409),
     `ROLE_NOT_ASSIGNABLE` (403), `OWNER_ALREADY_EXISTS` (409), `LAST_OWNER_REQUIRED` (409).
     После удаления сотрудник с прежним токеном получает `403 MEMBERSHIP_REVOKED`.
+    Параллельные добавления одного пользователя и изменения одного членства сериализуются
+    блокировками строк; конфликт блокировок — `409 CONFLICT` с возможностью повтора.
 
     ## Недели 2 и 3
     Контракт недели 2 покрывает переходы SC-01: T04, T05, T07, T13, T14, T16, T18.
@@ -3027,8 +3029,9 @@ components:
       type: object
       description: |
         Добавление зарегистрированного пользователя в активную компанию по логину.
-        `roles` — непустой набор ролей компании без повторов; `CLIENT_OWNER` через
-        добавление не назначается (`403 ROLE_NOT_ASSIGNABLE` / `409 OWNER_ALREADY_EXISTS`).
+        `roles` — непустой список ролей компании; повтор роли не нормализуется, а
+        отклоняется с `422 VALIDATION_FAILED` (violations с полем `roles`). `CLIENT_OWNER`
+        через добавление не назначается (`403 ROLE_NOT_ASSIGNABLE` / `409 OWNER_ALREADY_EXISTS`).
       required: [login, roles]
       properties:
         login:
@@ -3039,20 +3042,18 @@ components:
         roles:
           type: array
           minItems: 1
-          uniqueItems: true
           items:
             $ref: '#/components/schemas/CompanyRole'
     UpdateCompanyMemberRolesRequest:
       type: object
       description: |
         Новый полный набор ролей участника компании. Пустой список и повторы —
-        `422 VALIDATION_FAILED`.
+        `422 VALIDATION_FAILED` (violations с полем `roles`); повторы не нормализуются.
       required: [roles]
       properties:
         roles:
           type: array
           minItems: 1
-          uniqueItems: true
           items:
             $ref: '#/components/schemas/CompanyRole'
     CreateRequestPayload:
