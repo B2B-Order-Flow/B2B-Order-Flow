@@ -141,10 +141,10 @@ public class CompanyService {
         AppUser lockedUser = userRepository.findActiveByLoginForUpdate(actor.login())
                 .orElseThrow(() -> new ApiException(ErrorCode.UNAUTHORIZED,
                         "Пользователь не найден или деактивирован"));
-        if (!membershipRepository
-                .findByUserIdAndRemovedAtIsNullOrderByAddedAtAsc(lockedUser.getId()).isEmpty()) {
-            throw new ApiException(ErrorCode.USER_ALREADY_IN_COMPANY,
-                    "Пользователь уже состоит в компании: один аккаунт может состоять только в одной компании");
+        List<CompanyMembership> activeMemberships = membershipRepository
+                .findByUserIdAndRemovedAtIsNullOrderByAddedAtAsc(lockedUser.getId());
+        if (!activeMemberships.isEmpty()) {
+            return resubmitRejectedCompany(activeMemberships, request, inn, actor, idempotencyKey);
         }
 
         Company company = new Company();
@@ -175,6 +175,56 @@ public class CompanyService {
         idempotencyService.store(actor.id(), idempotencyKey, REGISTER_ENDPOINT,
                 request, 201, view);
         return view;
+    }
+
+    /**
+     * Повторная подача после отказа (SC-00 A1). Обновляет ту же отклонённую компанию,
+     * если её владелец — единственное активное членство пользователя: новых членств
+     * не создаётся, защита от двух действующих членств сохраняется.
+     */
+    private CompanyView resubmitRejectedCompany(List<CompanyMembership> activeMemberships,
+                                                RegisterCompanyRequest request, String inn,
+                                                CurrentUser actor, UUID idempotencyKey) {
+        if (activeMemberships.size() != 1) {
+            throw alreadyInCompany();
+        }
+        CompanyMembership membership = activeMemberships.get(0);
+        Company company = companyRepository.findById(membership.getCompanyId()).orElse(null);
+        boolean owner = membershipRoleRepository.findByIdMembershipId(membership.getId()).stream()
+                .anyMatch(role -> role.getId().getRole() == Role.CLIENT_OWNER);
+        if (company == null || company.getStatus() != CompanyStatus.REJECTED || !owner) {
+            throw alreadyInCompany();
+        }
+
+        String previousRejectReason = company.getRejectReason();
+        company.setName(request.getName().trim());
+        company.setInn(inn);
+        company.setKpp(trimToNull(request.getKpp()));
+        company.setOgrn(trimToNull(request.getOgrn()));
+        company.setLegalAddress(trimToNull(request.getLegalAddress()));
+        company.setStatus(CompanyStatus.PENDING);
+        company.setRejectReason(null);
+        company.setConfirmedBy(null);
+        company.setConfirmedAt(null);
+        Company saved = companyRepository.saveAndFlush(company);
+
+        Map<String, Object> details = new HashMap<>();
+        if (previousRejectReason != null) {
+            details.put("previousRejectReason", previousRejectReason);
+        }
+        auditService.record(actor, saved.getId(), null, AuditAction.COMPANY_RESUBMITTED,
+                "COMPANY", saved.getId(), CompanyStatus.REJECTED.name(), CompanyStatus.PENDING.name(),
+                null, details);
+
+        CompanyView view = companyMapper.toView(saved);
+        idempotencyService.store(actor.id(), idempotencyKey, REGISTER_ENDPOINT,
+                request, 201, view);
+        return view;
+    }
+
+    private static ApiException alreadyInCompany() {
+        return new ApiException(ErrorCode.USER_ALREADY_IN_COMPANY,
+                "Пользователь уже состоит в компании: один аккаунт может состоять только в одной компании");
     }
 
     private RegistryClient.RegistryData fetchRegistry(String inn) {
