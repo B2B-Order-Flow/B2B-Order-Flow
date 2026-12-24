@@ -18,6 +18,8 @@ import com.b2borderflow.core.notification.NotificationEvent;
 import com.b2borderflow.core.notification.NotificationService;
 import com.b2borderflow.core.security.CurrentUser;
 import com.b2borderflow.core.security.CurrentUserProvider;
+import com.b2borderflow.core.user.AppUser;
+import com.b2borderflow.core.user.AppUserRepository;
 import java.time.Clock;
 import java.time.OffsetDateTime;
 import java.util.HashMap;
@@ -51,6 +53,7 @@ public class CompanyService {
     private final CompanyRepository companyRepository;
     private final CompanyMembershipRepository membershipRepository;
     private final MembershipRoleRepository membershipRoleRepository;
+    private final AppUserRepository userRepository;
     private final CompanyMapper companyMapper;
     private final CurrentUserProvider currentUserProvider;
     private final AuditService auditService;
@@ -64,6 +67,7 @@ public class CompanyService {
     public CompanyService(CompanyRepository companyRepository,
                           CompanyMembershipRepository membershipRepository,
                           MembershipRoleRepository membershipRoleRepository,
+                          AppUserRepository userRepository,
                           CompanyMapper companyMapper,
                           CurrentUserProvider currentUserProvider,
                           AuditService auditService,
@@ -76,6 +80,7 @@ public class CompanyService {
         this.companyRepository = companyRepository;
         this.membershipRepository = membershipRepository;
         this.membershipRoleRepository = membershipRoleRepository;
+        this.userRepository = userRepository;
         this.companyMapper = companyMapper;
         this.currentUserProvider = currentUserProvider;
         this.auditService = auditService;
@@ -131,6 +136,17 @@ public class CompanyService {
 
     private CompanyView createCompany(RegisterCompanyRequest request, String inn,
                                       CurrentUser actor, UUID idempotencyKey) {
+        // Та же блокировка аккаунта, что и при добавлении сотрудника: параллельные
+        // регистрация компании и добавление пользователя сериализуются.
+        AppUser lockedUser = userRepository.findActiveByLoginForUpdate(actor.login())
+                .orElseThrow(() -> new ApiException(ErrorCode.UNAUTHORIZED,
+                        "Пользователь не найден или деактивирован"));
+        if (!membershipRepository
+                .findByUserIdAndRemovedAtIsNullOrderByAddedAtAsc(lockedUser.getId()).isEmpty()) {
+            throw new ApiException(ErrorCode.USER_ALREADY_IN_COMPANY,
+                    "Пользователь уже состоит в компании: один аккаунт может состоять только в одной компании");
+        }
+
         Company company = new Company();
         company.setName(request.getName().trim());
         company.setInn(inn);
