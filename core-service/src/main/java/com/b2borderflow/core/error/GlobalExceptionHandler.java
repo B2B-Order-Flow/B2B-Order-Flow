@@ -9,6 +9,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.MessageSourceResolvable;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -123,6 +124,14 @@ public class GlobalExceptionHandler {
                                                              HttpServletRequest request) {
         log.warn("Нарушение ограничения БД, correlationId={}", CorrelationId.current(), ex);
         return response(ErrorCode.CONFLICT, "Действие конфликтует с текущими данными", List.of(), request);
+    }
+
+    @ExceptionHandler(PessimisticLockingFailureException.class)
+    public ResponseEntity<ProblemDetail> handlePessimisticLock(PessimisticLockingFailureException ex,
+                                                               HttpServletRequest request) {
+        log.warn("Конфликт блокировок, correlationId={}", CorrelationId.current(), ex);
+        return response(ErrorCode.CONFLICT,
+                "Действие конфликтует с параллельным изменением", List.of(), request);
     }
 
     @ExceptionHandler(AccessDeniedException.class)

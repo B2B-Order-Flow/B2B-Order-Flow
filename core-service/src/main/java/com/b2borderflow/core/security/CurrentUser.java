@@ -28,10 +28,13 @@ public final class CurrentUser {
     private final List<Membership> memberships;
     private final UUID tokenCompanyId;
     private final Role activeRole;
+    private final boolean membershipRevoked;
+    private final boolean requestedRoleRevoked;
 
     public CurrentUser(UUID id, String login, String fullName, String email,
                        Set<Role> roles, List<Membership> memberships,
-                       UUID tokenCompanyId, Role activeRole) {
+                       UUID tokenCompanyId, Role activeRole, boolean membershipRevoked,
+                       boolean requestedRoleRevoked) {
         this.id = id;
         this.login = login;
         this.fullName = fullName;
@@ -42,6 +45,8 @@ public final class CurrentUser {
                 .toList();
         this.tokenCompanyId = tokenCompanyId;
         this.activeRole = activeRole;
+        this.membershipRevoked = membershipRevoked;
+        this.requestedRoleRevoked = requestedRoleRevoked;
     }
 
     public UUID id() {
@@ -75,7 +80,18 @@ public final class CurrentUser {
     /** Роль, от имени которой выполняется запрос. */
     public Role effectiveActiveRole() {
         if (activeRole != null) {
-            return activeRole;
+            if (roles.contains(activeRole)) {
+                return activeRole;
+            }
+            if (requestedRoleRevoked) {
+                throw new ApiException(ErrorCode.MEMBERSHIP_REVOKED,
+                        "Доступ по членству в компании отозван");
+            }
+            throw ApiException.accessDenied("У пользователя нет роли " + activeRole);
+        }
+        if (roles.isEmpty() && membershipRevoked) {
+            throw new ApiException(ErrorCode.MEMBERSHIP_REVOKED,
+                    "Доступ по членству в компании отозван");
         }
         if (roles.size() == 1) {
             return roles.iterator().next();
@@ -100,7 +116,7 @@ public final class CurrentUser {
     }
 
     public boolean hasActiveRole(Role role) {
-        return activeRole == role;
+        return activeRole == role && roles.contains(role);
     }
 
     public boolean hasRole(Role role) {

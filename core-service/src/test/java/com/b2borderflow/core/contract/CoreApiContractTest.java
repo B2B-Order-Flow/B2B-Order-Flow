@@ -52,6 +52,11 @@ class CoreApiContractTest {
             Map.entry("/internal/v1/exports/{exportId}", new String[]{"get", "Archive"}),
             Map.entry("/internal/v1/exports/{exportId}/download", new String[]{"get", "Archive"}));
 
+    private static final Map<String, String[]> COMPANY_MEMBER_OPERATIONS = Map.of(
+            "/internal/v1/companies/{companyId}/members", new String[]{"get", "post"},
+            "/internal/v1/companies/{companyId}/members/{userId}/roles", new String[]{"put"},
+            "/internal/v1/companies/{companyId}/members/{userId}", new String[]{"delete"});
+
     private static final Set<String> EXISTING_API_TAGS = Set.of(
             "Auth", "Companies", "Admin", "Requests", "Workflow",
             "Stages", "Sla", "Notifications", "Events", "Users");
@@ -459,6 +464,89 @@ class CoreApiContractTest {
     void internalServiceChannelsRequireOnlyInternalToken() {
         assertInternalTokenOnly("/internal/v1/events/stream", "get");
         assertInternalTokenOnly("/internal/v1/ws/ticket/redeem", "post");
+    }
+
+    /**
+     * Управление сотрудниками — новый тег: операции не должны попасть в CompaniesApi,
+     * который уже реализует контроллер регистрации компании.
+     */
+    @Test
+    void companyMemberOperationsAreDeclaredWithOwnTagAndErrors() {
+        for (Map.Entry<String, String[]> entry : COMPANY_MEMBER_OPERATIONS.entrySet()) {
+            for (String method : entry.getValue()) {
+                Map<String, Object> operation = operation(entry.getKey(), method);
+                assertNotNull(operation.get("operationId"),
+                        "У операции " + method.toUpperCase() + " " + entry.getKey() + " нет operationId");
+                assertEquals(List.of("CompanyMembers"),
+                        asList(operation.get("tags"), entry.getKey() + " " + method + ": tags"));
+                Map<String, Object> responses = asMap(operation.get("responses"),
+                        entry.getKey() + " " + method + ": responses");
+                for (String status : List.of("401", "403", "404", "422")) {
+                    assertTrue(responses.containsKey(status),
+                            method.toUpperCase() + " " + entry.getKey() + " не описывает ответ " + status);
+                }
+            }
+        }
+
+        assertEquals("#/components/schemas/CompanyMemberList",
+                responseSchemaRef("/internal/v1/companies/{companyId}/members", "get", "200"));
+        assertEquals("#/components/schemas/CompanyMemberView",
+                responseSchemaRef("/internal/v1/companies/{companyId}/members", "post", "201"));
+        assertEquals("#/components/schemas/CompanyMemberView",
+                responseSchemaRef("/internal/v1/companies/{companyId}/members/{userId}/roles",
+                        "put", "200"));
+        assertTrue(asMap(operation("/internal/v1/companies/{companyId}/members/{userId}", "delete")
+                .get("responses"), "delete.responses").containsKey("204"));
+        assertTrue(asMap(operation("/internal/v1/companies/{companyId}/members", "post")
+                .get("responses"), "add.responses").containsKey("409"));
+        assertTrue(asMap(operation("/internal/v1/companies/{companyId}/members/{userId}/roles", "put")
+                .get("responses"), "roles.responses").containsKey("409"));
+
+        assertEquals(Set.of("CLIENT_OWNER", "CLIENT_ADMIN", "CLIENT_REQUESTER"),
+                new HashSet<>(asList(schema("CompanyRole").get("enum"), "CompanyRole.enum")),
+                "CompanyRole должен перечислять только клиентские роли");
+        assertEquals(Set.of("login", "roles"),
+                new HashSet<>(asList(schema("AddCompanyMemberRequest").get("required"),
+                        "AddCompanyMemberRequest.required")));
+        assertEquals(Set.of("roles"),
+                new HashSet<>(asList(schema("UpdateCompanyMemberRolesRequest").get("required"),
+                        "UpdateCompanyMemberRolesRequest.required")));
+        assertEquals(Set.of("userId", "login", "fullName", "roles", "addedAt"),
+                new HashSet<>(asList(schema("CompanyMemberView").get("required"),
+                        "CompanyMemberView.required")));
+        assertEquals("#/components/schemas/CompanyRole",
+                asMap(asMap(properties("CompanyMemberView").get("roles"), "CompanyMemberView.roles")
+                        .get("items"), "CompanyMemberView.roles.items").get("$ref"));
+        assertMinLength("AddCompanyMemberRequest", "login");
+        assertEquals(1, ((Number) asMap(properties("AddCompanyMemberRequest").get("roles"),
+                "AddCompanyMemberRequest.roles").get("minItems")).intValue());
+        assertEquals("path", parameter("/internal/v1/companies/{companyId}/members", "get",
+                "companyId").get("in"));
+        Map<String, Object> userId = parameter(
+                "/internal/v1/companies/{companyId}/members/{userId}/roles", "put", "userId");
+        assertEquals("path", userId.get("in"));
+        assertEquals(Boolean.TRUE, userId.get("required"));
+        assertEquals("#/components/schemas/CompanyRole",
+                asMap(asMap(properties("UpdateCompanyMemberRolesRequest").get("roles"),
+                        "UpdateCompanyMemberRolesRequest.roles").get("items"),
+                        "UpdateCompanyMemberRolesRequest.roles.items").get("$ref"));
+
+        // uniqueItems свернул бы повторы в Set до валидации; контракт обещает 422.
+        for (String schemaName : List.of("AddCompanyMemberRequest", "UpdateCompanyMemberRolesRequest")) {
+            Map<String, Object> roles = asMap(properties(schemaName).get("roles"), schemaName + ".roles");
+            assertFalse(Boolean.TRUE.equals(roles.get("uniqueItems")),
+                    schemaName + ".roles не должен иметь uniqueItems: повторы ролей дают 422");
+            assertTrue(String.valueOf(schema(schemaName).get("description")).contains("повтор"),
+                    "Описание " + schemaName + " должно фиксировать поведение при повторе роли");
+        }
+
+        String registration = String.valueOf(operation("/internal/v1/companies", "post").get("description"));
+        assertTrue(registration.contains("USER_ALREADY_IN_COMPANY"),
+                "Регистрация компании должна описывать конфликт с активным членством");
+        assertTrue(registration.contains("одна компания на аккаунт"),
+                "Контракт регистрации должен фиксировать правило одна компания на аккаунт");
+        assertTrue(registration.contains("REJECTED") && registration.contains("повторная подача"),
+                "Контракт регистрации должен описывать повторную подачу отклонённой компании");
     }
 
     private static void assertInternalTokenOnly(String path, String method) {

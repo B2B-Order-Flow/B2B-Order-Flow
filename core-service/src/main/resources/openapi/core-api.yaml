@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: B2B-Order-Flow Core API
-  version: 0.4.1
+  version: 0.5.0
   description: |
     Внутренний контракт транзакционного ядра B2B-Order-Flow. Единственный источник истины
     для API: серверные интерфейсы генерируются из этого файла (`openapi-generator`), контроллеры
@@ -15,13 +15,17 @@ info:
     ## Активная роль
     Если у пользователя несколько ролей, защищённая операция принимает `X-Active-Role`.
     Без заголовка при единственной роли используется она; при нескольких — `422 ACTIVE_ROLE_REQUIRED`.
-    Переданная роль, которой у пользователя нет, отклоняется с `403`. Решение о правах
-    принимается по актуальным данным БД, а не только по JWT.
+    Переданная роль, которой у пользователя нет, даёт `403` на операциях, требующих
+    активной роли. Операции без активной роли (`GET /me`, уведомления) устаревший
+    заголовок не отклоняют: профиль возвращает актуальные роли и компании. Решение
+    о правах принимается по актуальным данным БД, а не только по JWT.
 
     ## Ошибки
     Ошибки возвращаются как `application/problem+json` (RFC 9457) с полями `code`,
     `correlationId`, `retryable` и, для `422`, `violations`. `X-Correlation-Id` принимается
-    от клиента, генерируется при отсутствии и возвращается в ответе.
+    от клиента, генерируется при отсутствии и возвращается в ответе. После удаления
+    сотрудника из компании его прежний токен получает `403 MEMBERSHIP_REVOKED` на
+    операциях, требующих роль компании (EC-17); `GET /me` остаётся доступен.
 
     ## Идемпотентность и версии
     Создание заявки и компании поддерживает `Idempotency-Key`. Действия, меняющие состояние
@@ -30,11 +34,24 @@ info:
 
     ## Пагинация
     Списки страничные: `page` (с нуля), `size` (по умолчанию 20, максимум 100), `sort`
-    (`field,asc|desc`). Фильтры и сортировка — только по колонкам БД.
+    (`field,asc|desc`). Фильтры и сортировка — только по колонкам БД. Исключение —
+    `GET /internal/v1/companies/{companyId}/members`: участники компании возвращаются
+    целиком в `CompanyMemberList` для UI-04.
 
     ## Что решает ядро
     Бизнес-валидация, права, статусы, принадлежность компании и фильтрация полей по роли.
     BFF проксирует ответ без фильтрации.
+
+    ## Сотрудники компании
+    Операции `CompanyMembers` управляют членством в активной компании: список участников,
+    добавление по логину, замена ролей и мягкое удаление. Доступны только активной роли
+    `CLIENT_OWNER` или `CLIENT_ADMIN` этой компании. Дополнительные машинные коды:
+    `USER_NOT_FOUND` (422), `MEMBER_ALREADY_EXISTS` (409), `USER_ALREADY_IN_COMPANY` (409),
+    `ROLE_NOT_ASSIGNABLE` (403), `OWNER_ALREADY_EXISTS` (409), `LAST_OWNER_REQUIRED` (409).
+    После удаления сотрудник с прежним токеном получает `403 MEMBERSHIP_REVOKED`.
+    Параллельные добавления одного пользователя, регистрация компании и изменения одного
+    членства сериализуются блокировками строк; конфликт блокировок — `409 CONFLICT`
+    (`retryable: false`).
 
     ## Недели 2 и 3
     Контракт недели 2 покрывает переходы SC-01: T04, T05, T07, T13, T14, T16, T18.
@@ -55,6 +72,8 @@ tags:
     description: Аутентификация и токен
   - name: Companies
     description: Компании-клиенты
+  - name: CompanyMembers
+    description: Управление сотрудниками компании-клиента
   - name: Admin
     description: Администрирование компаний
   - name: Requests
@@ -160,6 +179,17 @@ paths:
         Создаёт компанию в статусе `PENDING` и делает зарегистрировавшего её пользователя
         владельцем (`CLIENT_OWNER`). ИНН проверяется локально и в справочнике клиентов.
         Дубль активного ИНН — `409 COMPANY_INN_EXISTS`.
+
+        Правило «одна компания на аккаунт»: при активном членстве в действующей или
+        ожидающей компании регистрация отклоняется с `409 USER_ALREADY_IN_COMPANY`,
+        компания не создаётся. Если единственное активное членство — роль `CLIENT_OWNER`
+        в отклонённой компании (`REJECTED`), повторная подача обновляет эту же компанию
+        исправленными данными и переводит её в `PENDING` (тот же `id`, ответ `201`);
+        членство и роль владельца сохраняются, аудит — `COMPANY_RESUBMITTED`
+        (`REJECTED` → `PENDING`). Регистрация блокирует ту же строку
+        аккаунта, что и добавление сотрудника: параллельные запросы не создают два
+        активных членства, проигравший получает `409 USER_ALREADY_IN_COMPANY`
+        (конфликт блокировок — `409 CONFLICT`).
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -202,6 +232,197 @@ paths:
           $ref: '#/components/responses/UnauthorizedError'
         '404':
           $ref: '#/components/responses/NotFoundError'
+  /internal/v1/companies/{companyId}/members:
+    get:
+      operationId: listCompanyMembers
+      tags: [CompanyMembers]
+      summary: Участники компании
+      description: |
+        Возвращает активных участников компании вместе с их ролями в порядке добавления.
+        Доступно только активной роли `CLIENT_OWNER` или `CLIENT_ADMIN` этой компании;
+        компания должна быть в статусе `ACTIVE`.
+
+        Ошибки:
+        - `400 MALFORMED_REQUEST` — `companyId` не UUID;
+        - `403 ACCESS_DENIED` — активная роль не `CLIENT_OWNER` и не `CLIENT_ADMIN`
+          (в том числе `CLIENT_REQUESTER`, роли оператора и `ADMIN`), а также роль,
+          которой нет у пользователя; при нескольких ролях без заголовка — `422 ACTIVE_ROLE_REQUIRED`;
+        - `404 NOT_FOUND` — компания не существует, пользователь не участник этой компании
+          или его активная роль не действует в этой компании (чужая компания не раскрывается);
+        - `422 COMPANY_NOT_CONFIRMED` — компания не в статусе `ACTIVE`.
+      parameters:
+        - $ref: '#/components/parameters/CompanyId'
+      responses:
+        '200':
+          description: Участники компании
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CompanyMemberList'
+        '401':
+          $ref: '#/components/responses/UnauthorizedError'
+        '403':
+          $ref: '#/components/responses/ForbiddenError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    post:
+      operationId: addCompanyMember
+      tags: [CompanyMembers]
+      summary: Добавить сотрудника компании по логину
+      description: |
+        Добавляет в активную компанию зарегистрированного активного пользователя с указанным
+        логином и назначает ему роли в компании. Логин сравнивается без учёта регистра.
+        Пользователь не должен уже быть участником другой компании (MVP: одна компания на аккаунт).
+
+        Назначать можно только роли не выше своей: `CLIENT_ADMIN` не может выдать
+        `CLIENT_OWNER`. Владелец не может создать второго владельца: через добавление
+        роль `CLIENT_OWNER` не назначается (передача владения не входит в эту версию).
+
+        Ошибки:
+        - `403 ACCESS_DENIED` — активная роль не `CLIENT_OWNER` и не `CLIENT_ADMIN`
+          (в том числе роль оператора или `ADMIN`); `422 ACTIVE_ROLE_REQUIRED` — несколько
+          ролей без заголовка;
+        - `403 ROLE_NOT_ASSIGNABLE` — администратор компании пытается назначить `CLIENT_OWNER`;
+        - `404 NOT_FOUND` — компания не существует, пользователь не участник компании
+          или его активная роль не действует в этой компании;
+        - `409 MEMBER_ALREADY_EXISTS` — пользователь уже является активным участником этой компании;
+        - `409 USER_ALREADY_IN_COMPANY` — пользователь уже состоит в другой компании;
+        - `409 OWNER_ALREADY_EXISTS` — попытка назначить вторую роль `CLIENT_OWNER`;
+        - `422 COMPANY_NOT_CONFIRMED` — компания не в статусе `ACTIVE`;
+        - `422 VALIDATION_FAILED` — пустой логин, пустой список ролей или повтор роли
+          (violations с полями `login` / `roles`);
+        - `422 USER_NOT_FOUND` — зарегистрированный активный пользователь с таким логином
+          не найден; в `violations` поле `login`.
+      parameters:
+        - $ref: '#/components/parameters/CompanyId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AddCompanyMemberRequest'
+      responses:
+        '201':
+          description: Сотрудник добавлен
+          headers:
+            Location:
+              description: Адрес добавленного участника
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CompanyMemberView'
+        '401':
+          $ref: '#/components/responses/UnauthorizedError'
+        '403':
+          $ref: '#/components/responses/ForbiddenError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '409':
+          $ref: '#/components/responses/ConflictError'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /internal/v1/companies/{companyId}/members/{userId}/roles:
+    put:
+      operationId: updateCompanyMemberRoles
+      tags: [CompanyMembers]
+      summary: Изменить роли сотрудника компании
+      description: |
+        Заменяет набор ролей активного участника компании целиком. Изменение действует
+        со следующего запроса: права читаются из БД, а не из токена.
+
+        Назначать можно только роли не выше своей: `CLIENT_ADMIN` не может менять роли
+        владельца и назначать `CLIENT_OWNER`. Владелец может менять свои и чужие роли,
+        кроме назначения второй роли `CLIENT_OWNER` и снятия роли владельца с себя.
+        Передача владения в эту версию не входит.
+
+        Ошибки:
+        - `403 ACCESS_DENIED` — активная роль не `CLIENT_OWNER` и не `CLIENT_ADMIN`
+          (в том числе роль оператора или `ADMIN`); `422 ACTIVE_ROLE_REQUIRED` — несколько
+          ролей без заголовка;
+        - `403 ROLE_NOT_ASSIGNABLE` — администратор компании пытается изменить роли
+          владельца или назначить `CLIENT_OWNER`;
+        - `404 NOT_FOUND` — компания недоступна пользователю, его активная роль не действует
+          в этой компании или активный участник не найден (в том числе ранее удалённый);
+        - `409 OWNER_ALREADY_EXISTS` — попытка назначить вторую роль `CLIENT_OWNER`;
+        - `409 LAST_OWNER_REQUIRED` — попытка снять роль `CLIENT_OWNER` с владельца компании;
+        - `422 COMPANY_NOT_CONFIRMED` — компания не в статусе `ACTIVE`;
+        - `422 VALIDATION_FAILED` — пустой список ролей или повтор роли (поле `roles`).
+      parameters:
+        - $ref: '#/components/parameters/CompanyId'
+        - $ref: '#/components/parameters/UserId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateCompanyMemberRolesRequest'
+      responses:
+        '200':
+          description: Роли изменены
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CompanyMemberView'
+        '401':
+          $ref: '#/components/responses/UnauthorizedError'
+        '403':
+          $ref: '#/components/responses/ForbiddenError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '409':
+          $ref: '#/components/responses/ConflictError'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /internal/v1/companies/{companyId}/members/{userId}:
+    delete:
+      operationId: removeCompanyMember
+      tags: [CompanyMembers]
+      summary: Удалить сотрудника из компании
+      description: |
+        Мягко удаляет членство (`removed_at`): доступ по членству прекращается со следующего
+        запроса, запись остаётся в истории, действия сотрудника в `audit_log` сохраняются.
+        Заявки компании не удаляются и остаются доступны другим представителям.
+
+        Администратор компании не может удалить владельца. Владельца нельзя удалить,
+        включая самого себя: передача владения в эту версию не входит.
+
+        Ошибки:
+        - `403 ACCESS_DENIED` — активная роль не `CLIENT_OWNER` и не `CLIENT_ADMIN`
+          (в том числе роль оператора или `ADMIN`); `422 ACTIVE_ROLE_REQUIRED` — несколько
+          ролей без заголовка;
+        - `403 ROLE_NOT_ASSIGNABLE` — администратор компании пытается удалить владельца;
+        - `404 NOT_FOUND` — компания недоступна пользователю, его активная роль не действует
+          в этой компании или активный участник не найден (в том числе ранее удалённый);
+        - `409 LAST_OWNER_REQUIRED` — попытка удалить владельца компании;
+        - `422 COMPANY_NOT_CONFIRMED` — компания не в статусе `ACTIVE`.
+      parameters:
+        - $ref: '#/components/parameters/CompanyId'
+        - $ref: '#/components/parameters/UserId'
+      responses:
+        '204':
+          description: Сотрудник удалён из компании
+        '401':
+          $ref: '#/components/responses/UnauthorizedError'
+        '403':
+          $ref: '#/components/responses/ForbiddenError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '409':
+          $ref: '#/components/responses/ConflictError'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /internal/v1/admin/companies:
     get:
       operationId: listCompaniesForConfirmation
@@ -2481,6 +2702,14 @@ components:
       schema:
         type: string
         format: uuid
+    UserId:
+      name: userId
+      in: path
+      required: true
+      description: Идентификатор аккаунта сотрудника
+      schema:
+        type: string
+        format: uuid
     CancellationId:
       name: cancellationId
       in: path
@@ -2775,6 +3004,72 @@ components:
             $ref: '#/components/schemas/CompanyView'
         page:
           $ref: '#/components/schemas/PageInfo'
+    CompanyRole:
+      type: string
+      description: Роль представителя компании-клиента (docs/business/roles.md, 3.3).
+      enum: [CLIENT_OWNER, CLIENT_ADMIN, CLIENT_REQUESTER]
+    CompanyMemberView:
+      type: object
+      required: [userId, login, fullName, roles, addedAt]
+      properties:
+        userId:
+          type: string
+          format: uuid
+          description: Идентификатор аккаунта сотрудника
+        login:
+          type: string
+        fullName:
+          type: string
+        roles:
+          type: array
+          description: Действующие роли в этой компании
+          items:
+            $ref: '#/components/schemas/CompanyRole'
+        addedAt:
+          type: string
+          format: date-time
+    CompanyMemberList:
+      type: object
+      description: |
+        Активные участники компании. Список не страничный: состав компании небольшой
+        и нужен целиком для UI-04.
+      required: [content]
+      properties:
+        content:
+          type: array
+          items:
+            $ref: '#/components/schemas/CompanyMemberView'
+    AddCompanyMemberRequest:
+      type: object
+      description: |
+        Добавление зарегистрированного пользователя в активную компанию по логину.
+        `roles` — непустой список ролей компании; повтор роли не нормализуется, а
+        отклоняется с `422 VALIDATION_FAILED` (violations с полем `roles`). `CLIENT_OWNER`
+        через добавление не назначается (`403 ROLE_NOT_ASSIGNABLE` / `409 OWNER_ALREADY_EXISTS`).
+      required: [login, roles]
+      properties:
+        login:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: Логин зарегистрированного активного пользователя (без учёта регистра)
+        roles:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/CompanyRole'
+    UpdateCompanyMemberRolesRequest:
+      type: object
+      description: |
+        Новый полный набор ролей участника компании. Пустой список и повторы —
+        `422 VALIDATION_FAILED` (violations с полем `roles`); повторы не нормализуются.
+      required: [roles]
+      properties:
+        roles:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/CompanyRole'
     CreateRequestPayload:
       type: object
       description: |

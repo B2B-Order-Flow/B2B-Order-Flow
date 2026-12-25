@@ -18,6 +18,8 @@ import com.b2borderflow.core.notification.NotificationEvent;
 import com.b2borderflow.core.notification.NotificationService;
 import com.b2borderflow.core.security.CurrentUser;
 import com.b2borderflow.core.security.CurrentUserProvider;
+import com.b2borderflow.core.user.AppUser;
+import com.b2borderflow.core.user.AppUserRepository;
 import java.time.Clock;
 import java.time.OffsetDateTime;
 import java.util.HashMap;
@@ -51,6 +53,7 @@ public class CompanyService {
     private final CompanyRepository companyRepository;
     private final CompanyMembershipRepository membershipRepository;
     private final MembershipRoleRepository membershipRoleRepository;
+    private final AppUserRepository userRepository;
     private final CompanyMapper companyMapper;
     private final CurrentUserProvider currentUserProvider;
     private final AuditService auditService;
@@ -64,6 +67,7 @@ public class CompanyService {
     public CompanyService(CompanyRepository companyRepository,
                           CompanyMembershipRepository membershipRepository,
                           MembershipRoleRepository membershipRoleRepository,
+                          AppUserRepository userRepository,
                           CompanyMapper companyMapper,
                           CurrentUserProvider currentUserProvider,
                           AuditService auditService,
@@ -76,6 +80,7 @@ public class CompanyService {
         this.companyRepository = companyRepository;
         this.membershipRepository = membershipRepository;
         this.membershipRoleRepository = membershipRoleRepository;
+        this.userRepository = userRepository;
         this.companyMapper = companyMapper;
         this.currentUserProvider = currentUserProvider;
         this.auditService = auditService;
@@ -131,6 +136,17 @@ public class CompanyService {
 
     private CompanyView createCompany(RegisterCompanyRequest request, String inn,
                                       CurrentUser actor, UUID idempotencyKey) {
+        // Та же блокировка аккаунта, что и при добавлении сотрудника: параллельные
+        // регистрация компании и добавление пользователя сериализуются.
+        AppUser lockedUser = userRepository.findActiveByLoginForUpdate(actor.login())
+                .orElseThrow(() -> new ApiException(ErrorCode.UNAUTHORIZED,
+                        "Пользователь не найден или деактивирован"));
+        List<CompanyMembership> activeMemberships = membershipRepository
+                .findByUserIdAndRemovedAtIsNullOrderByAddedAtAsc(lockedUser.getId());
+        if (!activeMemberships.isEmpty()) {
+            return resubmitRejectedCompany(activeMemberships, request, inn, actor, idempotencyKey);
+        }
+
         Company company = new Company();
         company.setName(request.getName().trim());
         company.setInn(inn);
@@ -159,6 +175,56 @@ public class CompanyService {
         idempotencyService.store(actor.id(), idempotencyKey, REGISTER_ENDPOINT,
                 request, 201, view);
         return view;
+    }
+
+    /**
+     * Повторная подача после отказа (SC-00 A1). Обновляет ту же отклонённую компанию,
+     * если её владелец — единственное активное членство пользователя: новых членств
+     * не создаётся, защита от двух действующих членств сохраняется.
+     */
+    private CompanyView resubmitRejectedCompany(List<CompanyMembership> activeMemberships,
+                                                RegisterCompanyRequest request, String inn,
+                                                CurrentUser actor, UUID idempotencyKey) {
+        if (activeMemberships.size() != 1) {
+            throw alreadyInCompany();
+        }
+        CompanyMembership membership = activeMemberships.get(0);
+        Company company = companyRepository.findByIdForUpdate(membership.getCompanyId()).orElse(null);
+        boolean owner = membershipRoleRepository.findByIdMembershipId(membership.getId()).stream()
+                .anyMatch(role -> role.getId().getRole() == Role.CLIENT_OWNER);
+        if (company == null || company.getStatus() != CompanyStatus.REJECTED || !owner) {
+            throw alreadyInCompany();
+        }
+
+        String previousRejectReason = company.getRejectReason();
+        company.setName(request.getName().trim());
+        company.setInn(inn);
+        company.setKpp(trimToNull(request.getKpp()));
+        company.setOgrn(trimToNull(request.getOgrn()));
+        company.setLegalAddress(trimToNull(request.getLegalAddress()));
+        company.setStatus(CompanyStatus.PENDING);
+        company.setRejectReason(null);
+        company.setConfirmedBy(null);
+        company.setConfirmedAt(null);
+        Company saved = companyRepository.saveAndFlush(company);
+
+        Map<String, Object> details = new HashMap<>();
+        if (previousRejectReason != null) {
+            details.put("previousRejectReason", previousRejectReason);
+        }
+        auditService.record(actor, saved.getId(), null, AuditAction.COMPANY_RESUBMITTED,
+                "COMPANY", saved.getId(), CompanyStatus.REJECTED.name(), CompanyStatus.PENDING.name(),
+                null, details);
+
+        CompanyView view = companyMapper.toView(saved);
+        idempotencyService.store(actor.id(), idempotencyKey, REGISTER_ENDPOINT,
+                request, 201, view);
+        return view;
+    }
+
+    private static ApiException alreadyInCompany() {
+        return new ApiException(ErrorCode.USER_ALREADY_IN_COMPANY,
+                "Пользователь уже состоит в компании: один аккаунт может состоять только в одной компании");
     }
 
     private RegistryClient.RegistryData fetchRegistry(String inn) {
@@ -211,7 +277,7 @@ public class CompanyService {
         CurrentUser actor = currentUserProvider.current();
         actor.requireAnyRole(Role.ADMIN);
 
-        Company company = companyRepository.findById(companyId)
+        Company company = companyRepository.findByIdForUpdate(companyId)
                 .orElseThrow(() -> ApiException.notFound("Компания не найдена"));
         requirePending(company);
 
@@ -240,7 +306,7 @@ public class CompanyService {
         CurrentUser actor = currentUserProvider.current();
         actor.requireAnyRole(Role.ADMIN);
 
-        Company company = companyRepository.findById(companyId)
+        Company company = companyRepository.findByIdForUpdate(companyId)
                 .orElseThrow(() -> ApiException.notFound("Компания не найдена"));
         requirePending(company);
 
