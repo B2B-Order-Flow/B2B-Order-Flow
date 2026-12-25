@@ -3,6 +3,7 @@ import logging
 import time
 from contextlib import asynccontextmanager
 from typing import Any
+from uuid import UUID
 
 from fastapi import Depends, FastAPI, Header, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.exceptions import RequestValidationError
@@ -187,6 +188,46 @@ async def register_company(request: Request, client: CoreClient = Depends(get_co
 @app.api_route("/api/v1/companies/{company_id}", methods=["GET"])
 async def get_company(company_id: str, request: Request, client: CoreClient = Depends(get_core_client)):
     return await proxy(request, client, "GET", f"/api/v1/companies/{company_id}")
+
+
+def company_members_path(company_id: str, user_id: str | None = None) -> str:
+    try:
+        path = f"/api/v1/companies/{UUID(company_id)}/members"
+        return path if user_id is None else f"{path}/{UUID(user_id)}"
+    except ValueError as exc:
+        raise CoreClientError(
+            400,
+            "MALFORMED_REQUEST",
+            "Идентификаторы компании и сотрудника должны быть UUID",
+            correlation_id_context.get(),
+            False,
+        ) from exc
+
+
+@app.get("/api/v1/companies/{company_id}/members", operation_id="listCompanyMembers")
+async def list_company_members(company_id: str, request: Request, client: CoreClient = Depends(get_core_client)):
+    return await proxy(request, client, "GET", company_members_path(company_id))
+
+
+@app.post("/api/v1/companies/{company_id}/members", operation_id="addCompanyMember")
+async def add_company_member(company_id: str, request: Request, client: CoreClient = Depends(get_core_client)):
+    return await proxy(request, client, "POST", company_members_path(company_id), body=await read_body(request))
+
+
+@app.put("/api/v1/companies/{company_id}/members/{user_id}/roles", operation_id="updateCompanyMemberRoles")
+async def update_company_member_roles(
+    company_id: str, user_id: str, request: Request, client: CoreClient = Depends(get_core_client)
+):
+    return await proxy(
+        request, client, "PUT", f"{company_members_path(company_id, user_id)}/roles", body=await read_body(request)
+    )
+
+
+@app.delete("/api/v1/companies/{company_id}/members/{user_id}", operation_id="removeCompanyMember")
+async def remove_company_member(
+    company_id: str, user_id: str, request: Request, client: CoreClient = Depends(get_core_client)
+):
+    return await proxy(request, client, "DELETE", company_members_path(company_id, user_id))
 
 
 @app.api_route("/api/v1/admin/companies", methods=["GET"])

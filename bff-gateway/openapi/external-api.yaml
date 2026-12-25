@@ -38,6 +38,112 @@ paths:
       security: [{bearerAuth: []}]
       parameters: [{ $ref: '#/components/parameters/CompanyId'}]
       responses: {'200': {description: Company}, '404': { $ref: '#/components/responses/Problem'}}
+  /api/v1/companies/{companyId}/members:
+    parameters:
+      - $ref: '#/components/parameters/CompanyId'
+      - $ref: '#/components/parameters/ActiveRole'
+    get:
+      operationId: listCompanyMembers
+      security: [{bearerAuth: []}]
+      summary: Список участников компании
+      description: |
+        Нестраничный список действующих участников в порядке добавления.
+        Доступен владельцу или администратору этой активной компании.
+        При нескольких ролях без X-Active-Role ядро возвращает ACTIVE_ROLE_REQUIRED.
+      responses:
+        '200':
+          description: Участники компании
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CompanyMemberList'}
+        '400': {$ref: '#/components/responses/Problem'}
+        '401': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '422': {$ref: '#/components/responses/Problem'}
+    post:
+      operationId: addCompanyMember
+      security: [{bearerAuth: []}]
+      summary: Добавить сотрудника по логину
+      description: |
+        Владелец или администратор активной компании добавляет зарегистрированного
+        активного пользователя. Логин сравнивается без учёта регистра.
+        USER_NOT_FOUND возвращается с нарушением по полю login. Уже действующее
+        членство даёт MEMBER_ALREADY_EXISTS или USER_ALREADY_IN_COMPANY.
+        Назначение владельца запрещено (ROLE_NOT_ASSIGNABLE или OWNER_ALREADY_EXISTS).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AddCompanyMemberRequest'}
+      responses:
+        '201':
+          description: Сотрудник добавлен
+          headers:
+            Location:
+              description: Внешний идентификатор ресурса участника
+              schema: {type: string}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CompanyMemberView'}
+        '400': {$ref: '#/components/responses/Problem'}
+        '401': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
+        '422': {$ref: '#/components/responses/Problem'}
+  /api/v1/companies/{companyId}/members/{userId}/roles:
+    parameters:
+      - $ref: '#/components/parameters/CompanyId'
+      - $ref: '#/components/parameters/UserId'
+      - $ref: '#/components/parameters/ActiveRole'
+    put:
+      operationId: updateCompanyMemberRoles
+      security: [{bearerAuth: []}]
+      summary: Заменить роли сотрудника компании
+      description: |
+        Заменяет весь набор ролей. Новые права действуют со следующего запроса.
+        Администратор не может менять роли владельца или назначать владельца
+        (ROLE_NOT_ASSIGNABLE). Владелец не может снять с себя роль владельца
+        (LAST_OWNER_REQUIRED) или назначить второго владельца (OWNER_ALREADY_EXISTS).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/UpdateCompanyMemberRolesRequest'}
+      responses:
+        '200':
+          description: Роли изменены
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CompanyMemberView'}
+        '400': {$ref: '#/components/responses/Problem'}
+        '401': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
+        '422': {$ref: '#/components/responses/Problem'}
+  /api/v1/companies/{companyId}/members/{userId}:
+    parameters:
+      - $ref: '#/components/parameters/CompanyId'
+      - $ref: '#/components/parameters/UserId'
+      - $ref: '#/components/parameters/ActiveRole'
+    delete:
+      operationId: removeCompanyMember
+      security: [{bearerAuth: []}]
+      summary: Удалить сотрудника из компании
+      description: |
+        Прекращает доступ по членству со следующего запроса. Заявки и история
+        сохраняются. Удаление владельца запрещено (ROLE_NOT_ASSIGNABLE для
+        администратора или LAST_OWNER_REQUIRED для владельца).
+      responses:
+        '204': {description: Сотрудник удалён}
+        '400': {$ref: '#/components/responses/Problem'}
+        '401': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
+        '422': {$ref: '#/components/responses/Problem'}
   /api/v1/admin/companies:
     get:
       operationId: listPendingCompanies
@@ -521,6 +627,42 @@ components:
   securitySchemes:
     bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
   schemas:
+    CompanyRole:
+      type: string
+      enum: [CLIENT_OWNER, CLIENT_ADMIN, CLIENT_REQUESTER]
+    CompanyMemberView:
+      type: object
+      required: [userId, login, fullName, roles, addedAt]
+      properties:
+        userId: {type: string, format: uuid}
+        login: {type: string}
+        fullName: {type: string}
+        roles: {type: array, items: {$ref: '#/components/schemas/CompanyRole'}}
+        addedAt: {type: string, format: date-time}
+    CompanyMemberList:
+      type: object
+      required: [content]
+      properties:
+        content: {type: array, items: {$ref: '#/components/schemas/CompanyMemberView'}}
+    AddCompanyMemberRequest:
+      type: object
+      required: [login, roles]
+      properties:
+        login: {type: string, minLength: 1, maxLength: 100}
+        roles:
+          type: array
+          minItems: 1
+          description: Повтор роли возвращает 422 VALIDATION_FAILED.
+          items: {$ref: '#/components/schemas/CompanyRole'}
+    UpdateCompanyMemberRolesRequest:
+      type: object
+      required: [roles]
+      properties:
+        roles:
+          type: array
+          minItems: 1
+          description: Полный набор ролей. Повтор роли возвращает 422 VALIDATION_FAILED.
+          items: {$ref: '#/components/schemas/CompanyRole'}
     CommercialTermsCommand:
       type: object
       required: [tariffType, contractType, version]
@@ -730,6 +872,7 @@ components:
     StageId: {name: stageId, in: path, required: true, schema: {type: string, format: uuid}}
     NotificationId: {name: notificationId, in: path, required: true, schema: {type: string, format: uuid}}
     CompanyId: {name: companyId, in: path, required: true, schema: {type: string, format: uuid}}
+    UserId: {name: userId, in: path, required: true, schema: {type: string, format: uuid}}
     CancellationId: {name: cancellationId, in: path, required: true, schema: {type: string, format: uuid}}
     Page: {name: page, in: query, required: false, schema: {type: integer, minimum: 0, default: 0}}
     Size: {name: size, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
@@ -750,3 +893,12 @@ components:
               code: {type: string}
               retryable: {type: boolean}
               correlationId: {type: string}
+              violations:
+                type: array
+                items:
+                  type: object
+                  required: [field, code, message]
+                  properties:
+                    field: {type: string}
+                    code: {type: string}
+                    message: {type: string}
