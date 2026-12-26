@@ -117,6 +117,15 @@ public class RequestAccessPolicy {
         try {
             return canView(request, user);
         } catch (ApiException ex) {
+            if (ex.getCode() == ErrorCode.MEMBERSHIP_REVOKED) {
+                // После отзыва членства без действующего принятого приглашения фронт
+                // должен получить 403 MEMBERSHIP_REVOKED и перечитать /me. Принятое
+                // приглашение к другой заявке оставляет доступ только к ней (здесь 404).
+                if (invitationRepository.countActiveAcceptedByUserId(user.id()) > 0) {
+                    return false;
+                }
+                throw ex;
+            }
             // Адресат без активной роли: до принятия, после отказа или отзыва
             // отвечаем 404 и не раскрываем данные заявки. Пользователь без ролей
             // не получает доступ и к другим заявкам компании (никакой роли для этого нет).
@@ -201,7 +210,14 @@ public class RequestAccessPolicy {
      * приглашение не открывает другие заявки компании и выгрузки.
      */
     public Specification<Request> visibleToForRead(CurrentUser user) {
-        if (!invitationRepository.existsByUserId(user.id())) {
+        if (invitationRepository.countActiveAcceptedByUserId(user.id()) == 0) {
+            // Пользователь без ролей, но с историей приглашений (ожидающее, отклонённое,
+            // отозванное) получает пустой список, как и раньше. После отзыва членства
+            // такого «старого» приглашения недостаточно: сохраняем 403 MEMBERSHIP_REVOKED.
+            if (user.roles().isEmpty() && !user.isMembershipRevoked()
+                    && invitationRepository.existsByUserId(user.id())) {
+                return acceptedInvitations(user.id());
+            }
             return visibleTo(user);
         }
         Specification<Request> invitations = acceptedInvitations(user.id());
@@ -220,6 +236,40 @@ public class RequestAccessPolicy {
             // список всё равно показывает заявки, принятые по приглашению.
             return invitations;
         }
+    }
+
+    /**
+     * Выборка обычного списка с фильтром managerId. Фильтр назначения менеджера
+     * применяется только к заявкам, где пользователь имеет право видеть назначение:
+     * это операторские роли с доступом по роли. Клиентская роль и приглашённый
+     * наблюдатель такого права не получают, поэтому для доступных только по
+     * приглашению заявок параметр managerId выдачу не сужает.
+     */
+    public Specification<Request> visibleToForRead(CurrentUser user, UUID managerId) {
+        Specification<Request> base = visibleToForRead(user);
+        if (managerId == null || user.roles().isEmpty() || RequestViewFactory.isClientView(user)) {
+            return base;
+        }
+        Role role;
+        try {
+            role = user.effectiveActiveRole();
+        } catch (ApiException ex) {
+            return base;
+        }
+        if (role == Role.ADMIN || role.isClientRole()) {
+            return base;
+        }
+        Specification<Request> roleVisibility = visibleTo(user);
+        Specification<Request> invitations = acceptedInvitations(user.id());
+        return (root, query, criteriaBuilder) -> {
+            Predicate roleVisible = roleVisibility.toPredicate(root, query, criteriaBuilder);
+            Predicate managerScoped = criteriaBuilder.and(roleVisible,
+                    criteriaBuilder.equal(root.get("managerId"), managerId));
+            Predicate invitedOnly = criteriaBuilder.and(
+                    invitations.toPredicate(root, query, criteriaBuilder),
+                    criteriaBuilder.not(roleVisible));
+            return criteriaBuilder.or(managerScoped, invitedOnly);
+        };
     }
 
     private static Specification<Request> acceptedInvitations(UUID userId) {

@@ -141,16 +141,12 @@ public class RequestViewFactory {
                 .contactPhone(request.getContactPhone())
                 .contractPreference(ApiEnums.contractType(request.getContractPreference()))
                 .clientComment(request.getClientComment())
-                .segment(request.getSegment() == null ? null : request.getSegment().name())
-                .isGovCustomer(request.getGovCustomer())
                 .selectedOfferId(request.getSelectedOfferId())
                 .offers(offerViews)
                 .requestClass(ApiEnums.requestClass(requestClass(request.getRequestClass())))
                 .techResult(ApiEnums.techResult(techResult(request.getTechResult())))
                 .techRejectReasonCode(request.getTechRejectReasonCode())
                 .techRejectReason(request.getTechRejectReason())
-                .capex(money(request.getCapex()))
-                .constructionDays(request.getConstructionDays())
                 .contractNumber(request.getContractNumber())
                 .contractSentAt(request.getContractSentAt())
                 .contractConcludedAt(request.getContractConcludedAt())
@@ -165,7 +161,12 @@ public class RequestViewFactory {
         if (!clientView) {
             view.managerId(request.getManagerId())
                     .crmManagerId(request.getCrmManagerId())
-                    .debtAmount(money(request.getDebtAmount()));
+                    .debtAmount(money(request.getDebtAmount()))
+                    // По UI-08 эти поля доступны только оператору, не клиенту и не наблюдателю.
+                    .segment(request.getSegment() == null ? null : request.getSegment().name())
+                    .isGovCustomer(request.getGovCustomer())
+                    .capex(money(request.getCapex()))
+                    .constructionDays(request.getConstructionDays());
         }
 
         return view;

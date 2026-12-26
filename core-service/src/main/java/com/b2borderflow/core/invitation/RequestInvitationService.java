@@ -196,6 +196,11 @@ public class RequestInvitationService {
             throw new ApiException(ErrorCode.INVITATION_NOT_PENDING,
                     "Приглашение уже не ожидает ответа: " + invitation.getState());
         }
+        Request request = requestRepository.findById(invitation.getRequestId())
+                .orElseThrow(() -> ApiException.notFound("Приглашение не найдено"));
+        if (target == InvitationState.ACCEPTED && request.isDeleted()) {
+            throw ApiException.illegalTransition("Нельзя принять приглашение в удалённую заявку");
+        }
 
         OffsetDateTime now = OffsetDateTime.now(clock);
         invitation.setState(target);
@@ -205,8 +210,6 @@ public class RequestInvitationService {
             invitation.setRejectedAt(now);
         }
         RequestInvitation saved = invitationRepository.saveAndFlush(invitation);
-        Request request = requestRepository.findById(saved.getRequestId())
-                .orElseThrow(() -> ApiException.notFound("Приглашение не найдено"));
 
         Map<String, Object> details = new LinkedHashMap<>();
         details.put("inviteeId", actor.id().toString());

@@ -28,4 +28,22 @@ public interface RequestInvitationRepository extends JpaRepository<RequestInvita
 
     /** Все приглашения заявки, новые сверху (для карточки и отзыва). */
     List<RequestInvitation> findByRequestIdOrderByGrantedAtDesc(UUID requestId);
+
+    /**
+     * Принятые приглашения к ещё не удалённым заявкам: только они являются действующим
+     * основанием чтения после отзыва членства. Удалённый черновик доступа не даёт.
+     */
+    @Query("""
+            select count(i) from RequestInvitation i, Request r
+            where i.userId = :userId
+              and i.state = :state
+              and r.id = i.requestId
+              and r.deletedAt is null
+            """)
+    long countByUserIdAndStateForActiveRequest(@Param("userId") UUID userId,
+                                               @Param("state") InvitationState state);
+
+    default long countActiveAcceptedByUserId(UUID userId) {
+        return countByUserIdAndStateForActiveRequest(userId, InvitationState.ACCEPTED);
+    }
 }

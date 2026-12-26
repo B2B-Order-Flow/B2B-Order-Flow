@@ -37,6 +37,9 @@ class RequestInvitationReadIntegrationTest extends WeekThreeApiSupport {
                 flow.techToken(), Role.TECH_SPECIALIST,
                 Map.of("result", "AVAILABLE", "version", techVersion)), 200);
         assertThat(card(flow).body().get("status")).isEqualTo("IN_APPROVAL");
+        // Поля UI-08, доступные только оператору: значения заданы, чтобы проверить их отсутствие у клиента.
+        jdbc.update("update request set capex = 800000.00, construction_days = 20, "
+                + "is_gov_customer = true where id = ?", flow.requestId());
 
         AppUser observer = createUser("observer", "Наблюдатель");
         ApiResponse invitation = post(invitationPathForRequest(flow.requestId()),
@@ -60,6 +63,38 @@ class RequestInvitationReadIntegrationTest extends WeekThreeApiSupport {
 
         assertStatus(request(HttpMethod.POST, acceptPath(invitationId),
                 authorizedHeaders(observerToken, null), null), 200);
+
+        // Оператор видит segment/isGovCustomer/capex/constructionDays; клиент и наблюдатель — нет.
+        ApiResponse managerCard = card(flow);
+        assertStatus(managerCard, 200);
+        assertThat(managerCard.body())
+                .containsEntry("segment", "LARGE")
+                .containsEntry("isGovCustomer", true)
+                .containsEntry("capex", "800000.00")
+                .containsEntry("constructionDays", 20);
+        ApiResponse observerCard = get("/internal/v1/requests/" + flow.requestId(), observerToken, null);
+        assertStatus(observerCard, 200);
+        assertThat(observerCard.body()).doesNotContainKeys(
+                "segment", "isGovCustomer", "capex", "constructionDays");
+        ApiResponse roleClientCard = get("/internal/v1/requests/" + flow.requestId(),
+                flow.clientToken(), Role.CLIENT_OWNER);
+        assertStatus(roleClientCard, 200);
+        assertThat(roleClientCard.body()).doesNotContainKeys(
+                "segment", "isGovCustomer", "capex", "constructionDays");
+        ApiResponse observerList = get("/internal/v1/requests?status=IN_APPROVAL&size=100",
+                observerToken, null);
+        assertStatus(observerList, 200);
+        assertThat(content(observerList))
+                .filteredOn(row -> flow.requestId().toString().equals(row.get("id")))
+                .singleElement().satisfies(row -> assertThat(row).doesNotContainKeys(
+                        "segment", "isGovCustomer", "capex", "constructionDays"));
+        ApiResponse roleClientList = get("/internal/v1/requests?status=IN_APPROVAL&size=100",
+                flow.clientToken(), Role.CLIENT_OWNER);
+        assertStatus(roleClientList, 200);
+        assertThat(content(roleClientList))
+                .filteredOn(row -> flow.requestId().toString().equals(row.get("id")))
+                .singleElement().satisfies(row -> assertThat(row).doesNotContainKeys(
+                        "segment", "isGovCustomer", "capex", "constructionDays"));
 
         // После принятия наблюдателю отдаётся клиентский план: те же этапы без служебных полей.
         ApiResponse clientRoute = get(routePath(flow.requestId()), observerToken, null);

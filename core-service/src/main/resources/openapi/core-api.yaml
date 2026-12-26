@@ -579,6 +579,8 @@ paths:
         недоступны. Чужому пользователю приглашение не раскрывается (`404 NOT_FOUND`).
         Повторный ответ или ответ на отозванное/отклонённое приглашение — `409
         INVITATION_NOT_PENDING`; актуальное состояние доступно через `GET` приглашения.
+        Принятие приглашения в удалённый черновик запрещено — `409 ILLEGAL_TRANSITION`;
+        приглашение остаётся `PENDING`.
       parameters:
         - $ref: '#/components/parameters/InvitationId'
       responses:
@@ -784,6 +786,11 @@ paths:
         `unassigned=true` отбирает заявки только по прежним правилам роли (проверенные
         данные, без менеджера), поэтому приглашение наблюдателя не добавляет туда заявку
         в обход обязательных проверок.
+        Фильтр `managerId` применяется только к заявкам, где пользователь вправе видеть назначение
+        менеджера: к заявкам, доступным по операторской роли, но не к клиентской роли и не к
+        доступным только по приглашению. После отзыва членства без действующего принятого
+        приглашения список возвращает `403 MEMBERSHIP_REVOKED`; если принятое приглашение
+        осталось, возвращаются только заявки, принятые по нему.
       parameters:
         - $ref: '#/components/parameters/Page'
         - $ref: '#/components/parameters/Size'
@@ -829,7 +836,10 @@ paths:
       summary: Карточка заявки
       description: |
         Чужая заявка возвращает `404` (EC-16), попытка пишется в `audit_log`.
-        Клиентская версия не содержит исполнителей, внутренних сумм и служебных полей.
+        Клиентская версия не содержит исполнителей, внутренних сумм и служебных полей,
+        в том числе `segment`, `isGovCustomer`, `capex` и `constructionDays` (UI-08).
+        После отзыва членства без действующего принятого приглашения —
+        `403 MEMBERSHIP_REVOKED`; принятое приглашение оставляет чтение указанной заявки.
       parameters:
         - $ref: '#/components/parameters/RequestId'
       responses:
@@ -843,6 +853,8 @@ paths:
           $ref: '#/components/responses/UnauthorizedError'
         '404':
           $ref: '#/components/responses/NotFoundError'
+        '403':
+          $ref: '#/components/responses/ForbiddenError'
     patch:
       operationId: updateDraft
       tags: [Requests]
@@ -1030,7 +1042,8 @@ paths:
         `correlationId`, `companyId`, `requestId`,
         `entityType`, `entityId` в клиентском ответе отсутствуют. Доступ по принятому
         приглашению даёт клиентскую историю указанной заявки; до принятия, после отказа
-        и отзыва — `404 NOT_FOUND`. Операторские роли видят полный набор полей.
+        и отзыва — `404 NOT_FOUND` (для бывшего сотрудника без действующего принятого
+        приглашения — `403 MEMBERSHIP_REVOKED`). Операторские роли видят полный набор полей.
       parameters:
         - $ref: '#/components/parameters/RequestId'
         - $ref: '#/components/parameters/Page'
@@ -1046,6 +1059,8 @@ paths:
           $ref: '#/components/responses/UnauthorizedError'
         '404':
           $ref: '#/components/responses/NotFoundError'
+        '403':
+          $ref: '#/components/responses/ForbiddenError'
   /internal/v1/requests/{requestId}/commercial-terms:
     post:
       operationId: setCommercialTerms
@@ -2048,7 +2063,8 @@ paths:
         `requiredByRules`) не отдаются. Доступ — по правам на заявку или по принятому
         приглашению (тогда отдаётся клиентский план: названия и статусы этапов без
         исполнителей, SLA и внутренних правил); до принятия, после отказа и отзыва —
-        `404 NOT_FOUND`; чужая заявка — `404`.
+        `404 NOT_FOUND`; чужая заявка — `404`. После отзыва членства без действующего
+        принятого приглашения — `403 MEMBERSHIP_REVOKED`.
       parameters:
         - $ref: '#/components/parameters/RequestId'
       responses:
@@ -2062,6 +2078,8 @@ paths:
           $ref: '#/components/responses/UnauthorizedError'
         '404':
           $ref: '#/components/responses/NotFoundError'
+        '403':
+          $ref: '#/components/responses/ForbiddenError'
         '500':
           $ref: '#/components/responses/InternalError'
   /internal/v1/requests/{requestId}/from-rejected:
@@ -3589,8 +3607,10 @@ components:
           type: string
         segment:
           type: string
+          description: Не отдаётся клиенту; только оператор (UI-08)
         isGovCustomer:
           type: boolean
+          description: Не отдаётся клиенту; только оператор (UI-08)
         debtAmount:
           type: string
           description: Не отдаётся клиенту
@@ -3618,10 +3638,10 @@ components:
         capex:
           type: string
           example: '300000.00'
-          description: Затраты оператора при `techResult = WITH_CONSTRUCTION`
+          description: Затраты оператора при `techResult = WITH_CONSTRUCTION`; не отдаётся клиенту (UI-08)
         constructionDays:
           type: integer
-          description: Срок стройки в календарных днях при `techResult = WITH_CONSTRUCTION`
+          description: Срок стройки в календарных днях при `techResult = WITH_CONSTRUCTION`; не отдаётся клиенту (UI-08)
         contractNumber:
           type: string
         contractSentAt:

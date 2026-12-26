@@ -638,6 +638,28 @@ class CoreApiContractTest {
                 .get("description"));
         assertTrue(routeDescription.contains("принятому") && routeDescription.contains("отказа"),
                 "Маршрут должен быть доступен по принятому приглашению и закрыт до/после отказа");
+        for (String field : List.of("segment", "isGovCustomer", "capex", "constructionDays")) {
+            Map<String, Object> property = asMap(properties("RequestView").get(field),
+                    "RequestView." + field);
+            assertTrue(String.valueOf(property.get("description")).toLowerCase()
+                            .contains("не отдаётся клиенту"),
+                    "RequestView." + field + " должен быть описан как недоступный клиенту (UI-08)");
+        }
+        String acceptDescription = String.valueOf(operation(
+                "/internal/v1/invitations/{invitationId}/accept", "post").get("description"));
+        assertTrue(acceptDescription.contains("удалённый черновик")
+                        && acceptDescription.contains("ILLEGAL_TRANSITION"),
+                "Контракт принятия должен запрещать принятие в удалённый черновик");
+        String requestsListDescription = String.valueOf(operation("/internal/v1/requests", "get")
+                .get("description"));
+        assertTrue(requestsListDescription.contains("managerId")
+                        && requestsListDescription.contains("MEMBERSHIP_REVOKED"),
+                "Список заявок должен описывать область фильтра managerId и MEMBERSHIP_REVOKED");
+        String requestCardDescription = String.valueOf(operation("/internal/v1/requests/{requestId}", "get")
+                .get("description"));
+        assertTrue(requestCardDescription.contains("segment")
+                        && requestCardDescription.contains("MEMBERSHIP_REVOKED"),
+                "Карточка должна описывать скрытые поля UI-08 и MEMBERSHIP_REVOKED");
     }
 
     private static void assertInternalTokenOnly(String path, String method) {

@@ -201,20 +201,25 @@ public class RequestService {
                             int page, int size, String sort) {
         CurrentUser actor = currentUserProvider.current();
         Pageable pageable = pageable(page, size, sort);
-        // Очередь менеджера (unassigned=true) — рабочий срез по прежним правилам роли:
-        // принятое приглашение наблюдателя не добавляет заявку в очередь в обход проверок.
-        // В обычном списке приглашённые заявки остаются доступны.
-        Specification<Request> specification = Boolean.TRUE.equals(unassigned)
-                ? accessPolicy.visibleTo(actor)
-                : accessPolicy.visibleToForRead(actor);
+        Specification<Request> specification;
+        if (Boolean.TRUE.equals(unassigned)) {
+            // Очередь менеджера — рабочий срез по прежним правилам роли: принятое
+            // приглашение наблюдателя не добавляет заявку в очередь в обход проверок.
+            specification = accessPolicy.visibleTo(actor);
+            if (managerId != null && !RequestViewFactory.isClientView(actor)) {
+                specification = specification.and((root, query, cb) ->
+                        cb.equal(root.get("managerId"), managerId));
+            }
+        } else {
+            // В обычном списке приглашённые заявки остаются доступны, а фильтр managerId
+            // применяется только там, где пользователь вправе видеть назначение менеджера.
+            specification = accessPolicy.visibleToForRead(actor, managerId);
+        }
         if (status != null) {
             specification = specification.and((root, query, cb) -> cb.equal(root.get("status"), status));
         }
         if (companyId != null) {
             specification = specification.and((root, query, cb) -> cb.equal(root.get("companyId"), companyId));
-        }
-        if (managerId != null) {
-            specification = specification.and((root, query, cb) -> cb.equal(root.get("managerId"), managerId));
         }
         if (Boolean.TRUE.equals(unassigned)) {
             specification = specification.and((root, query, cb) -> cb.isNull(root.get("managerId")));

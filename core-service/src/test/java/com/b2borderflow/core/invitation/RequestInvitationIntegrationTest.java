@@ -617,6 +617,195 @@ class RequestInvitationIntegrationTest extends AbstractIntegrationTest {
         assertThat(ownerRevoke.body()).containsEntry("state", "REVOKED");
     }
 
+    @Test
+    void managerIdFilterAppliesOnlyWhereManagerAssignmentIsVisible() {
+        AppUser owner = createUser("owner", "Владелец Компании");
+        Company company = createCompany("ООО «Фильтр»", "7701234567", CompanyStatus.ACTIVE, owner);
+        AppUser observer = createUser("observer", "Наблюдатель");
+        AppUser managerA = createUser("manager.a", "Менеджер А", Role.SALES_MANAGER);
+        AppUser managerB = createUser("manager.b", "Менеджер Б", Role.SALES_MANAGER);
+        String ownerToken = login("owner");
+        String observerToken = login("observer");
+        String managerAToken = login("manager.a");
+        String managerBToken = login("manager.b");
+
+        ApiResponse created = post("/internal/v1/requests", ownerToken, Role.CLIENT_OWNER, requestPayload());
+        assertThat(created.status()).isEqualTo(201);
+        UUID requestId = idOf(created);
+        jdbc.update("update request set manager_id = ? where id = ?", managerA.getId(), requestId);
+
+        ApiResponse observerInvitation = invite(requestId, ownerToken, Role.CLIENT_OWNER, "observer");
+        assertThat(observerInvitation.status()).isEqualTo(201);
+        assertThat(request(HttpMethod.POST, acceptPath(idOf(observerInvitation)),
+                authorizedHeaders(observerToken, null), null).status()).isEqualTo(200);
+        ApiResponse managerBInvitation = invite(requestId, ownerToken, Role.CLIENT_OWNER, "manager.b");
+        assertThat(managerBInvitation.status()).isEqualTo(201);
+        assertThat(request(HttpMethod.POST, acceptPath(idOf(managerBInvitation)),
+                authorizedHeaders(managerBToken, Role.SALES_MANAGER), null).status()).isEqualTo(200);
+
+        // Клиентская роль не видит назначение менеджера — фильтр не сужает её выборку.
+        for (UUID filter : List.of(managerA.getId(), UUID.randomUUID())) {
+            ApiResponse clientList = get("/internal/v1/requests?size=100&managerId=" + filter,
+                    ownerToken, Role.CLIENT_OWNER);
+            assertThat(clientList.status()).isEqualTo(200);
+            assertThat(content(clientList)).extracting(row -> row.get("id")).contains(requestId.toString());
+        }
+        // Приглашённый наблюдатель без роли видит заявку при любом managerId.
+        for (UUID filter : List.of(managerA.getId(), UUID.randomUUID(), managerB.getId())) {
+            ApiResponse observerList = get("/internal/v1/requests?size=100&managerId=" + filter,
+                    observerToken, null);
+            assertThat(observerList.status()).isEqualTo(200);
+            assertThat(content(observerList)).extracting(row -> row.get("id")).contains(requestId.toString());
+        }
+        // Менеджер B получил доступ только по приглашению: права видеть назначение нет,
+        // поэтому фильтр по чужому/несуществующему менеджеру не отсекает приглашённую заявку.
+        for (UUID filter : List.of(managerA.getId(), UUID.randomUUID())) {
+            ApiResponse invitedManagerList = get("/internal/v1/requests?size=100&managerId=" + filter,
+                    managerBToken, Role.SALES_MANAGER);
+            assertThat(invitedManagerList.status()).isEqualTo(200);
+            assertThat(content(invitedManagerList)).extracting(row -> row.get("id"))
+                    .contains(requestId.toString());
+        }
+        // У менеджера A есть право видеть назначение по роли: фильтр работает как раньше.
+        ApiResponse ownManagerList = get("/internal/v1/requests?size=100&managerId=" + managerA.getId(),
+                managerAToken, Role.SALES_MANAGER);
+        assertThat(ownManagerList.status()).isEqualTo(200);
+        assertThat(content(ownManagerList)).extracting(row -> row.get("id")).contains(requestId.toString());
+        ApiResponse otherManagerList = get("/internal/v1/requests?size=100&managerId=" + managerB.getId(),
+                managerAToken, Role.SALES_MANAGER);
+        assertThat(otherManagerList.status()).isEqualTo(200);
+        assertThat(content(otherManagerList)).extracting(row -> row.get("id"))
+                .doesNotContain(requestId.toString());
+    }
+
+    @Test
+    void removedMemberWithoutActiveInvitationRetainsMembershipRevokedOnReads() {
+        AppUser owner = createUser("owner", "Владелец Компании");
+        Company company = createCompany("ООО «Возврат»", "7701234567", CompanyStatus.ACTIVE, owner);
+        AppUser author = createUser("author", "Бывший Сотрудник");
+        String ownerToken = login("owner");
+        assertThat(post(membersPath(company.getId()), ownerToken, Role.CLIENT_OWNER,
+                Map.of("login", "author", "roles", List.of("CLIENT_REQUESTER"))).status()).isEqualTo(201);
+        String authorToken = login("author");
+        ApiResponse created = post("/internal/v1/requests", authorToken, Role.CLIENT_REQUESTER, requestPayload());
+        assertThat(created.status()).isEqualTo(201);
+        UUID requestId = idOf(created);
+        // Старое, уже не действующее приглашение остаётся в истории.
+        ApiResponse invitation = invite(requestId, ownerToken, Role.CLIENT_OWNER, "author");
+        assertThat(invitation.status()).isEqualTo(201);
+        ApiResponse rejected = request(HttpMethod.POST, rejectPath(idOf(invitation)),
+                authorizedHeaders(authorToken, Role.CLIENT_REQUESTER), null);
+        assertThat(rejected.status()).isEqualTo(200);
+        assertThat(rejected.body().get("state")).isEqualTo("REJECTED");
+
+        assertThat(delete(membersPath(company.getId()) + "/" + author.getId(),
+                ownerToken, Role.CLIENT_OWNER).status()).isEqualTo(204);
+        String removedToken = login("author");
+        assertThat(jdbc.queryForObject("select count(*) from request_member where user_id = ? "
+                + "and state = 'REJECTED'", Integer.class, author.getId())).isEqualTo(1);
+
+        // Старое приглашение не должно давать 200 с пустым списком или 404 на чтение.
+        for (Role role : new Role[]{null, Role.CLIENT_REQUESTER}) {
+            ApiResponse list = get("/internal/v1/requests", removedToken, role);
+            assertThat(list.status()).isEqualTo(403);
+            assertThat(list.body().get("code")).isEqualTo("MEMBERSHIP_REVOKED");
+            ApiResponse card = get(requestPath(requestId), removedToken, role);
+            assertThat(card.status()).isEqualTo(403);
+            assertThat(card.body().get("code")).isEqualTo("MEMBERSHIP_REVOKED");
+            ApiResponse route = get(routePath(requestId), removedToken, role);
+            assertThat(route.status()).isEqualTo(403);
+            assertThat(route.body().get("code")).isEqualTo("MEMBERSHIP_REVOKED");
+            ApiResponse history = get(historyPath(requestId), removedToken, role);
+            assertThat(history.status()).isEqualTo(403);
+            assertThat(history.body().get("code")).isEqualTo("MEMBERSHIP_REVOKED");
+        }
+    }
+
+    @Test
+    void removedMemberKeepsClientReadOnlyOfAcceptedInvitationUntilItIsRevoked() {
+        AppUser owner = createUser("owner", "Владелец Компании");
+        Company company = createCompany("ООО «Наблюдатель»", "7701234567", CompanyStatus.ACTIVE, owner);
+        AppUser author = createUser("author", "Бывший Сотрудник");
+        String ownerToken = login("owner");
+        assertThat(post(membersPath(company.getId()), ownerToken, Role.CLIENT_OWNER,
+                Map.of("login", "author", "roles", List.of("CLIENT_REQUESTER"))).status()).isEqualTo(201);
+        String authorToken = login("author");
+        ApiResponse first = post("/internal/v1/requests", authorToken, Role.CLIENT_REQUESTER, requestPayload());
+        assertThat(first.status()).isEqualTo(201);
+        UUID firstRequest = idOf(first);
+        ApiResponse second = post("/internal/v1/requests", authorToken, Role.CLIENT_REQUESTER, requestPayload());
+        assertThat(second.status()).isEqualTo(201);
+        UUID secondRequest = idOf(second);
+
+        ApiResponse invitation = invite(firstRequest, ownerToken, Role.CLIENT_OWNER, "author");
+        assertThat(invitation.status()).isEqualTo(201);
+        UUID invitationId = idOf(invitation);
+        assertThat(request(HttpMethod.POST, acceptPath(invitationId),
+                authorizedHeaders(authorToken, Role.CLIENT_REQUESTER), null).status()).isEqualTo(200);
+        assertThat(delete(membersPath(company.getId()) + "/" + author.getId(),
+                ownerToken, Role.CLIENT_OWNER).status()).isEqualTo(204);
+        String removedToken = login("author");
+
+        // Принятое приглашение остаётся действующим: только оно даёт клиентское чтение одной заявки.
+        for (Role role : new Role[]{null, Role.CLIENT_REQUESTER}) {
+            ApiResponse list = get("/internal/v1/requests", removedToken, role);
+            assertThat(list.status()).isEqualTo(200);
+            assertThat(content(list)).extracting(row -> row.get("id"))
+                    .containsExactly(firstRequest.toString());
+            assertThat(get(requestPath(firstRequest), removedToken, role).status()).isEqualTo(200);
+            assertThat(get(routePath(firstRequest), removedToken, role).status()).isEqualTo(200);
+            assertThat(get(historyPath(firstRequest), removedToken, role).status()).isEqualTo(200);
+            assertThat(get(requestPath(secondRequest), removedToken, role).status()).isEqualTo(404);
+        }
+
+        ApiResponse revoked = request(HttpMethod.POST, revokePath(invitationId),
+                authorizedHeaders(ownerToken, Role.CLIENT_OWNER), null);
+        assertThat(revoked.status()).isEqualTo(200);
+        assertThat(revoked.body()).containsEntry("state", "REVOKED");
+        for (Role role : new Role[]{null, Role.CLIENT_REQUESTER}) {
+            ApiResponse list = get("/internal/v1/requests", removedToken, role);
+            assertThat(list.status()).isEqualTo(403);
+            assertThat(list.body().get("code")).isEqualTo("MEMBERSHIP_REVOKED");
+            ApiResponse card = get(requestPath(firstRequest), removedToken, role);
+            assertThat(card.status()).isEqualTo(403);
+            assertThat(card.body().get("code")).isEqualTo("MEMBERSHIP_REVOKED");
+            ApiResponse route = get(routePath(firstRequest), removedToken, role);
+            assertThat(route.status()).isEqualTo(403);
+            assertThat(route.body().get("code")).isEqualTo("MEMBERSHIP_REVOKED");
+            ApiResponse history = get(historyPath(firstRequest), removedToken, role);
+            assertThat(history.status()).isEqualTo(403);
+            assertThat(history.body().get("code")).isEqualTo("MEMBERSHIP_REVOKED");
+        }
+    }
+
+    @Test
+    void cannotAcceptInvitationIntoDeletedDraft() {
+        AppUser owner = createUser("owner", "Владелец Компании");
+        Company company = createCompany("ООО «Черновик»", "7701234567", CompanyStatus.ACTIVE, owner);
+        AppUser observer = createUser("observer", "Наблюдатель");
+        String ownerToken = login("owner");
+        String observerToken = login("observer");
+        ApiResponse created = post("/internal/v1/requests", ownerToken, Role.CLIENT_OWNER, requestPayload());
+        assertThat(created.status()).isEqualTo(201);
+        UUID requestId = idOf(created);
+        long version = number(created.body().get("version"));
+        ApiResponse invitation = invite(requestId, ownerToken, Role.CLIENT_OWNER, "observer");
+        assertThat(invitation.status()).isEqualTo(201);
+        UUID invitationId = idOf(invitation);
+
+        ApiResponse deleted = request(HttpMethod.DELETE,
+                requestPath(requestId) + "?version=" + version,
+                authorizedHeaders(ownerToken, Role.CLIENT_OWNER), null);
+        assertThat(deleted.status()).isEqualTo(204);
+        ApiResponse accepted = request(HttpMethod.POST, acceptPath(invitationId),
+                authorizedHeaders(observerToken, null), null);
+        assertThat(accepted.status()).isEqualTo(409);
+        assertThat(accepted.body().get("code")).isEqualTo("ILLEGAL_TRANSITION");
+        assertThat(jdbc.queryForObject("select count(*) from request_member where id = ? "
+                + "and state = 'PENDING' and accepted_at is null", Integer.class, invitationId)).isEqualTo(1);
+        assertThat(get(requestPath(requestId), observerToken, null).status()).isEqualTo(404);
+    }
+
     private ApiResponse invite(UUID requestId, String token, Role role, String login) {
         return post(invitationPathForRequest(requestId), token, role, Map.of("login", login));
     }
@@ -647,6 +836,10 @@ class RequestInvitationIntegrationTest extends AbstractIntegrationTest {
 
     private static String historyPath(UUID requestId) {
         return requestPath(requestId) + "/history";
+    }
+
+    private static String routePath(UUID requestId) {
+        return requestPath(requestId) + "/route";
     }
 
     private static String membersPath(UUID companyId) {

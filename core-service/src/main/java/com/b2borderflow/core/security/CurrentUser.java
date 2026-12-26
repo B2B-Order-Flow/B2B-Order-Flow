@@ -77,6 +77,11 @@ public final class CurrentUser {
         return activeRole;
     }
 
+    /** Пользователь потерял последнее активное членство в компании (EC-17). */
+    public boolean isMembershipRevoked() {
+        return membershipRevoked;
+    }
+
     /** Роль, от имени которой выполняется запрос. */
     public Role effectiveActiveRole() {
         if (activeRole != null) {
