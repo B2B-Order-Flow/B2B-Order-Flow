@@ -10,6 +10,7 @@ import com.b2borderflow.core.invitation.InvitationState;
 import com.b2borderflow.core.invitation.RequestInvitation;
 import com.b2borderflow.core.invitation.RequestInvitationRepository;
 import com.b2borderflow.core.security.CurrentUser;
+import jakarta.persistence.criteria.Expression;
 import jakarta.persistence.criteria.Predicate;
 import jakarta.persistence.criteria.Root;
 import jakarta.persistence.criteria.Subquery;
@@ -262,12 +263,16 @@ public class RequestAccessPolicy {
         Specification<Request> roleVisibility = visibleTo(user);
         Specification<Request> invitations = acceptedInvitations(user.id());
         return (root, query, criteriaBuilder) -> {
-            Predicate roleVisible = roleVisibility.toPredicate(root, query, criteriaBuilder);
-            Predicate managerScoped = criteriaBuilder.and(roleVisible,
+            // roleVisible может вычисляться в SQL как NULL (например, manager_id = NULL
+            // для доступной только по приглашению заявки). COALESCE трактует NULL как false,
+            // иначе NOT(NULL) исключил бы приглашённую заявку без менеджера.
+            Expression<Boolean> roleVisible = criteriaBuilder.coalesce(
+                    roleVisibility.toPredicate(root, query, criteriaBuilder), Boolean.FALSE);
+            Predicate managerScoped = criteriaBuilder.and(criteriaBuilder.isTrue(roleVisible),
                     criteriaBuilder.equal(root.get("managerId"), managerId));
             Predicate invitedOnly = criteriaBuilder.and(
                     invitations.toPredicate(root, query, criteriaBuilder),
-                    criteriaBuilder.not(roleVisible));
+                    criteriaBuilder.isFalse(roleVisible));
             return criteriaBuilder.or(managerScoped, invitedOnly);
         };
     }

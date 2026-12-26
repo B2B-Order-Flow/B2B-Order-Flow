@@ -676,6 +676,39 @@ class RequestInvitationIntegrationTest extends AbstractIntegrationTest {
         assertThat(otherManagerList.status()).isEqualTo(200);
         assertThat(content(otherManagerList)).extracting(row -> row.get("id"))
                 .doesNotContain(requestId.toString());
+
+        // Черновик без менеджера (manager_id IS NULL) и приглашённые менеджер/исполнитель:
+        // предикат roleVisible вычисляется в SQL как NULL, поэтому NOT(NULL) не должен
+        // исключать заявку, доступную только по приглашению, при заданном managerId.
+        ApiResponse unassignedCreated = post("/internal/v1/requests", ownerToken, Role.CLIENT_OWNER,
+                requestPayload());
+        assertThat(unassignedCreated.status()).isEqualTo(201);
+        UUID unassignedId = idOf(unassignedCreated);
+        assertThat(jdbc.queryForObject("select count(*) from request where id = ? and manager_id is null",
+                Integer.class, unassignedId)).isEqualTo(1);
+        ApiResponse unassignedManagerInvite = invite(unassignedId, ownerToken, Role.CLIENT_OWNER, "manager.b");
+        assertThat(unassignedManagerInvite.status()).isEqualTo(201);
+        assertThat(request(HttpMethod.POST, acceptPath(idOf(unassignedManagerInvite)),
+                authorizedHeaders(managerBToken, Role.SALES_MANAGER), null).status()).isEqualTo(200);
+        AppUser tech = createUser("tech", "Технический Специалист", Role.TECH_SPECIALIST);
+        String techToken = login("tech");
+        ApiResponse unassignedTechInvite = invite(unassignedId, ownerToken, Role.CLIENT_OWNER, "tech");
+        assertThat(unassignedTechInvite.status()).isEqualTo(201);
+        assertThat(request(HttpMethod.POST, acceptPath(idOf(unassignedTechInvite)),
+                authorizedHeaders(techToken, Role.TECH_SPECIALIST), null).status()).isEqualTo(200);
+        for (UUID filter : List.of(managerA.getId(), managerB.getId(), UUID.randomUUID())) {
+            ApiResponse invitedManagerList = get("/internal/v1/requests?size=100&managerId=" + filter,
+                    managerBToken, Role.SALES_MANAGER);
+            assertThat(invitedManagerList.status()).isEqualTo(200);
+            assertThat(content(invitedManagerList)).extracting(row -> row.get("id"))
+                    .contains(unassignedId.toString());
+        }
+        ApiResponse invitedTechList = get(
+                "/internal/v1/requests?size=100&managerId=" + UUID.randomUUID(),
+                techToken, Role.TECH_SPECIALIST);
+        assertThat(invitedTechList.status()).isEqualTo(200);
+        assertThat(content(invitedTechList)).extracting(row -> row.get("id"))
+                .contains(unassignedId.toString());
     }
 
     @Test
