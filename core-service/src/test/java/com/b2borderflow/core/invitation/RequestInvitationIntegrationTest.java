@@ -151,6 +151,31 @@ class RequestInvitationIntegrationTest extends AbstractIntegrationTest {
         assertThat(jdbc.queryForObject("select state from request_member where id = ?",
                 String.class, ownerInvitation)).isEqualTo("PENDING");
 
+        // Список приглашений заявки доступен владельцу и уполномоченному автору; из него
+        // видно состояние (включая исторические REJECTED/REVOKED) для отзыва из карточки.
+        ApiResponse ownerInvitations = get(invitationPathForRequest(requestId),
+                ownerToken, Role.CLIENT_OWNER);
+        assertThat(ownerInvitations.status()).isEqualTo(200);
+        List<Map<String, Object>> invitationRows = content(ownerInvitations);
+        assertThat(invitationRows).extracting(row -> row.get("id"))
+                .containsExactlyInAnyOrder(firstInvitation.toString(),
+                        ownerInvitation.toString(), observer3Invitation.toString());
+        assertThat(invitationRows).filteredOn(row -> row.get("id").equals(observer3Invitation.toString()))
+                .singleElement().satisfies(row -> assertThat(row).containsEntry("state", "REVOKED"));
+        ApiResponse authorInvitations = get(invitationPathForRequest(requestId),
+                authorToken, Role.CLIENT_ADMIN);
+        assertThat(authorInvitations.status()).isEqualTo(200);
+        assertThat(content(authorInvitations)).hasSize(3);
+        for (String token : List.of(adminToken, colleagueToken, coordinatorToken)) {
+            ApiResponse listAttempt = get(invitationPathForRequest(requestId), token,
+                    token.equals(adminToken) ? Role.CLIENT_ADMIN
+                            : token.equals(colleagueToken) ? Role.CLIENT_REQUESTER : Role.COORDINATOR);
+            assertThat(listAttempt.status()).isEqualTo(403);
+            assertThat(listAttempt.body().get("code")).isEqualTo("ACCESS_DENIED");
+        }
+        assertThat(get(invitationPathForRequest(requestId), otherOwnerToken, Role.CLIENT_OWNER).status())
+                .isEqualTo(404);
+
         // Приглашение не создаёт членства в компании.
         assertThat(jdbc.queryForObject("select count(*) from company_membership where user_id = ?",
                 Integer.class, observer1.getId())).isZero();
@@ -528,6 +553,68 @@ class RequestInvitationIntegrationTest extends AbstractIntegrationTest {
                 .doesNotContainKeys("managerId", "crmManagerId", "debtAmount");
         List<Map<String, Object>> history = content(get(historyPath(requestId), managerToken, Role.SALES_MANAGER));
         assertThat(history).extracting(entry -> entry.get("action")).containsExactly("REQUEST_CREATED");
+    }
+
+    @Test
+    void authorWhoLostRequesterRoleAfterRoleChangeCannotInviteOrRevokeWhileStillMember() {
+        AppUser owner = createUser("owner", "Владелец Компании");
+        Company company = createCompany("ООО «Зета»", "7701234567", CompanyStatus.ACTIVE, owner);
+        AppUser author = createUser("author", "Автор Заявки");
+        AppUser observer = createUser("observer", "Наблюдатель");
+        AppUser secondObserver = createUser("observer2", "Второй Наблюдатель");
+        String ownerToken = login("owner");
+        assertThat(post(membersPath(company.getId()), ownerToken, Role.CLIENT_OWNER,
+                Map.of("login", "author", "roles", List.of("CLIENT_REQUESTER"))).status()).isEqualTo(201);
+        String authorToken = login("author");
+
+        ApiResponse created = post("/internal/v1/requests", authorToken, Role.CLIENT_REQUESTER, requestPayload());
+        assertThat(created.status()).isEqualTo(201);
+        UUID requestId = idOf(created);
+        ApiResponse invitation = invite(requestId, authorToken, Role.CLIENT_REQUESTER, "observer");
+        assertThat(invitation.status()).isEqualTo(201);
+        UUID invitationId = idOf(invitation);
+
+        // Меняем роль без удаления из компании: автор теряет право действовать от её имени.
+        assertThat(put(membersPath(company.getId()) + "/" + author.getId() + "/roles",
+                ownerToken, Role.CLIENT_OWNER, Map.of("roles", List.of("CLIENT_ADMIN"))).status())
+                .isEqualTo(200);
+        assertThat(jdbc.queryForObject("select count(*) from company_membership "
+                        + "where user_id = ? and removed_at is null",
+                Integer.class, author.getId())).isEqualTo(1);
+        assertThat(jdbc.queryForList("select mr.role from membership_role mr "
+                        + "join company_membership cm on cm.id = mr.membership_id "
+                        + "where cm.user_id = ? and cm.removed_at is null",
+                String.class, author.getId())).containsExactly("CLIENT_ADMIN");
+
+        String authorAdminToken = login("author");
+        ApiResponse inviteAttempt = invite(requestId, authorAdminToken, Role.CLIENT_ADMIN, "observer2");
+        assertThat(inviteAttempt.status()).isEqualTo(403);
+        assertThat(inviteAttempt.body().get("code")).isEqualTo("ACCESS_DENIED");
+        assertThat(jdbc.queryForObject("select count(*) from request_member where user_id = ?",
+                Integer.class, secondObserver.getId())).isZero();
+        ApiResponse listAttempt = get(invitationPathForRequest(requestId),
+                authorAdminToken, Role.CLIENT_ADMIN);
+        assertThat(listAttempt.status()).isEqualTo(403);
+        assertThat(listAttempt.body().get("code")).isEqualTo("ACCESS_DENIED");
+
+        // Уже созданное приглашение автор тоже больше не может отозвать.
+        ApiResponse revokeAttempt = request(HttpMethod.POST, revokePath(invitationId),
+                authorizedHeaders(authorAdminToken, Role.CLIENT_ADMIN), null);
+        assertThat(revokeAttempt.status()).isEqualTo(403);
+        assertThat(revokeAttempt.body().get("code")).isEqualTo("ACCESS_DENIED");
+        assertThat(jdbc.queryForObject("select state from request_member where id = ?",
+                String.class, invitationId)).isEqualTo("PENDING");
+
+        // Прежний токен с отозванной ролью также не даёт оснований на авторство.
+        ApiResponse staleInvite = invite(requestId, authorToken, Role.CLIENT_REQUESTER, "observer2");
+        assertThat(staleInvite.status()).isEqualTo(403);
+        assertThat(staleInvite.body().get("code")).isEqualTo("ACCESS_DENIED");
+
+        // Владелец компании сохраняет право отзыва.
+        ApiResponse ownerRevoke = request(HttpMethod.POST, revokePath(invitationId),
+                authorizedHeaders(ownerToken, Role.CLIENT_OWNER), null);
+        assertThat(ownerRevoke.status()).isEqualTo(200);
+        assertThat(ownerRevoke.body()).containsEntry("state", "REVOKED");
     }
 
     private ApiResponse invite(UUID requestId, String token, Role role, String login) {

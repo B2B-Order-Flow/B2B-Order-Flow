@@ -58,7 +58,7 @@ class CoreApiContractTest {
             "/internal/v1/companies/{companyId}/members/{userId}", new String[]{"delete"});
 
     private static final Map<String, String[]> INVITATION_OPERATIONS = Map.of(
-            "/internal/v1/requests/{requestId}/invitations", new String[]{"post"},
+            "/internal/v1/requests/{requestId}/invitations", new String[]{"get", "post"},
             "/internal/v1/invitations/{invitationId}", new String[]{"get"},
             "/internal/v1/invitations/{invitationId}/accept", new String[]{"post"},
             "/internal/v1/invitations/{invitationId}/reject", new String[]{"post"},
@@ -577,13 +577,25 @@ class CoreApiContractTest {
                 String success = method.equals("get") || entry.getKey().contains("/accept")
                         || entry.getKey().contains("/reject") || entry.getKey().contains("/revoke")
                         ? "200" : "201";
-                assertEquals("#/components/schemas/RequestInvitationView",
+                String expectedSchema = entry.getKey().equals("/internal/v1/requests/{requestId}/invitations")
+                        && method.equals("get")
+                        ? "RequestInvitationList" : "RequestInvitationView";
+                assertEquals("#/components/schemas/" + expectedSchema,
                         responseSchemaRef(entry.getKey(), method, success),
-                        method.toUpperCase() + " " + entry.getKey() + " возвращает RequestInvitationView");
+                        method.toUpperCase() + " " + entry.getKey() + " возвращает " + expectedSchema);
             }
         }
         assertEquals("#/components/schemas/RequestInvitationView",
                 responseSchemaRef("/internal/v1/requests/{requestId}/invitations", "post", "201"));
+        assertEquals("#/components/schemas/RequestInvitationList",
+                responseSchemaRef("/internal/v1/requests/{requestId}/invitations", "get", "200"));
+        assertEquals(Set.of("content"),
+                new HashSet<>(asList(schema("RequestInvitationList").get("required"),
+                        "RequestInvitationList.required")));
+        assertEquals("#/components/schemas/RequestInvitationView",
+                asMap(asMap(properties("RequestInvitationList").get("content"),
+                        "RequestInvitationList.content").get("items"),
+                        "RequestInvitationList.content.items").get("$ref"));
         assertEquals(Set.of("PENDING", "ACCEPTED", "REJECTED", "REVOKED"),
                 new HashSet<>(asList(schema("InvitationState").get("enum"), "InvitationState.enum")));
         assertEquals(Set.of("VIEWER"),
@@ -604,6 +616,19 @@ class CoreApiContractTest {
                 .get("description"));
         assertTrue(getDescription.contains("без карточки"),
                 "GET приглашения не должен раскрывать данные заявки до принятия");
+        String listDescription = String.valueOf(operation(
+                "/internal/v1/requests/{requestId}/invitations", "get").get("description"));
+        assertTrue(listDescription.contains("CLIENT_ADMIN") && listDescription.contains("REJECTED"),
+                "Список приглашений должен фиксировать права и состояния для отзыва из карточки");
+        String auditEntryDescription = String.valueOf(schema("AuditEntry").get("description"));
+        assertTrue(auditEntryDescription.contains("details") && auditEntryDescription.contains("отсутствуют"),
+                "AuditEntry должен запрещать details и служебные поля в клиентской истории");
+        assertTrue(auditEntryDescription.contains("requiredByRules"),
+                "Клиентская история не должна раскрывать правила маршрутизации");
+        String routeDescription = String.valueOf(operation("/internal/v1/requests/{requestId}/route", "get")
+                .get("description"));
+        assertTrue(routeDescription.contains("принятому") && routeDescription.contains("отказа"),
+                "Маршрут должен быть доступен по принятому приглашению и закрыт до/после отказа");
     }
 
     private static void assertInternalTokenOnly(String path, String method) {

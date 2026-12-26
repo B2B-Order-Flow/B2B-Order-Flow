@@ -364,8 +364,11 @@ public class ReworkService {
     public RouteView route(UUID requestId) {
         CurrentUser actor = currentUserProvider.current();
         Request request = loadRequest(requestId);
-        accessPolicy.assertCanView(request, actor);
-        boolean clientView = actor.effectiveActiveRole().isClientRole();
+        // Принятое приглашение открывает клиентский план маршрута этой заявки;
+        // до принятия и после отказа/отзыва доступа нет (assertCanRead вернёт 404).
+        accessPolicy.assertCanRead(request, actor);
+        boolean clientView = !accessPolicy.hasRoleAccess(request, actor)
+                || RequestViewFactory.isClientView(actor);
 
         ServiceOffer offer = request.getSelectedOfferId() == null
                 ? null
@@ -428,6 +431,9 @@ public class ReworkService {
             view.requiredByRules(stage != null && stage.getRequiredByRules() != null
                     ? List.copyOf(stage.getRequiredByRules())
                     : rules.stream().map(rule -> rule.code()).toList());
+        } else {
+            // Генератор инициализирует список пустым; в клиентском ответе поля быть не должно.
+            view.requiredByRules(null);
         }
         entries.add(view);
     }
@@ -448,6 +454,8 @@ public class ReworkService {
             view.queueRole(ApiEnums.role(stage.getQueueRole()))
                     .requiredByRules(stage.getRequiredByRules() == null
                             ? List.of() : List.copyOf(stage.getRequiredByRules()));
+        } else {
+            view.requiredByRules(null);
         }
         entries.add(view);
     }

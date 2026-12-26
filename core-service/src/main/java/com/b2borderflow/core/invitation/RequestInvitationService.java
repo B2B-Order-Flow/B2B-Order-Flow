@@ -1,6 +1,7 @@
 package com.b2borderflow.core.invitation;
 
 import com.b2borderflow.core.api.model.CreateRequestInvitationPayload;
+import com.b2borderflow.core.api.model.RequestInvitationList;
 import com.b2borderflow.core.api.model.RequestInvitationView;
 import com.b2borderflow.core.audit.AuditAction;
 import com.b2borderflow.core.audit.AuditService;
@@ -152,6 +153,26 @@ public class RequestInvitationService {
         return toView(invitation);
     }
 
+    /**
+     * Приглашения заявки для карточки: только владелец или уполномоченный автор, тот же
+     * круг, что может создавать и отзывать. Исторические REJECTED/REVOKED тоже возвращаются,
+     * чтобы интерфейс показал состояние после повторного открытия карточки.
+     */
+    @Transactional(readOnly = true)
+    public RequestInvitationList list(UUID requestId) {
+        CurrentUser actor = currentUserProvider.current();
+        Request request = requestRepository.findByIdAndDeletedAtIsNull(requestId)
+                .orElseThrow(() -> ApiException.notFound("Заявка не найдена"));
+        if (!canManage(request, actor)) {
+            denyManagement(request, null, actor, "Заявка не найдена");
+        }
+        List<RequestInvitationView> invitations = invitationRepository
+                .findByRequestIdOrderByGrantedAtDesc(requestId).stream()
+                .map(this::toView)
+                .toList();
+        return new RequestInvitationList().content(invitations);
+    }
+
     @Transactional
     public RequestInvitationView accept(UUID invitationId) {
         return respond(invitationId, InvitationState.ACCEPTED, AuditAction.REQUEST_INVITATION_ACCEPTED);
@@ -247,8 +268,10 @@ public class RequestInvitationService {
             return false;
         }
         boolean owner = membership.roles().contains(Role.CLIENT_OWNER);
-        boolean author = request.getCreatedBy() != null && request.getCreatedBy().equals(actor.id());
-        if (!owner && !author) {
+        boolean authorWithRight = request.getCreatedBy() != null
+                && request.getCreatedBy().equals(actor.id())
+                && (membership.roles().contains(Role.CLIENT_REQUESTER) || owner);
+        if (!owner && !authorWithRight) {
             return false;
         }
         Role active = actor.effectiveActiveRole();

@@ -3,6 +3,7 @@ package com.b2borderflow.core.invitation;
 import com.b2borderflow.core.api.InvitationsApi;
 import com.b2borderflow.core.api.model.CreateRequestInvitationPayload;
 import com.b2borderflow.core.api.model.RequestInvitationView;
+import com.b2borderflow.core.api.model.RequestInvitationList;
 import java.net.URI;
 import java.util.UUID;
 import org.springframework.http.ResponseEntity;
@@ -16,6 +17,11 @@ public class RequestInvitationController implements InvitationsApi {
 
     public RequestInvitationController(RequestInvitationService invitationService) {
         this.invitationService = invitationService;
+    }
+
+    @Override
+    public ResponseEntity<RequestInvitationList> listRequestInvitations(UUID requestId) {
+        return ResponseEntity.ok(invitationService.list(requestId));
     }
 
     @Override

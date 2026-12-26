@@ -2,6 +2,7 @@ package com.b2borderflow.core.invitation;
 
 import jakarta.persistence.LockModeType;
 import java.util.Collection;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -24,4 +25,7 @@ public interface RequestInvitationRepository extends JpaRepository<RequestInvita
     boolean existsByRequestIdAndUserId(UUID requestId, UUID userId);
 
     boolean existsByUserId(UUID userId);
+
+    /** Все приглашения заявки, новые сверху (для карточки и отзыва). */
+    List<RequestInvitation> findByRequestIdOrderByGrantedAtDesc(UUID requestId);
 }

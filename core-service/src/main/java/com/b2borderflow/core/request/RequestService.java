@@ -201,7 +201,12 @@ public class RequestService {
                             int page, int size, String sort) {
         CurrentUser actor = currentUserProvider.current();
         Pageable pageable = pageable(page, size, sort);
-        Specification<Request> specification = accessPolicy.visibleToForRead(actor);
+        // Очередь менеджера (unassigned=true) — рабочий срез по прежним правилам роли:
+        // принятое приглашение наблюдателя не добавляет заявку в очередь в обход проверок.
+        // В обычном списке приглашённые заявки остаются доступны.
+        Specification<Request> specification = Boolean.TRUE.equals(unassigned)
+                ? accessPolicy.visibleTo(actor)
+                : accessPolicy.visibleToForRead(actor);
         if (status != null) {
             specification = specification.and((root, query, cb) -> cb.equal(root.get("status"), status));
         }
@@ -255,9 +260,15 @@ public class RequestService {
 
         return new AuditEntryPage()
                 .page(pageInfo)
-                .content(result.getContent().stream().map(this::toAuditEntry).toList());
+                .content(result.getContent().stream()
+                        .map(log -> clientView ? toClientAuditEntry(log) : toAuditEntry(log))
+                        .toList());
     }
 
+    /**
+     * Полная запись для оператора: служебные идентификаторы и details с правилами
+     * маршрутизации. Клиенту эта форма не отдаётся.
+     */
     private AuditEntry toAuditEntry(AuditLog log) {
         return new AuditEntry()
                 .id(log.getId())
@@ -274,6 +285,25 @@ public class RequestService {
                 .toStatus(log.getToStatus())
                 .comment(log.getComment())
                 .details(log.getDetails());
+    }
+
+    /**
+     * Клиентская история: только поля, нужные интерфейсу (время, действие, переход,
+     * автор и комментарий). details, correlationId, companyId, requestId, entityType и
+     * entityId не раскрываются: в details могут быть правила маршрутизации и служебные id.
+     */
+    private AuditEntry toClientAuditEntry(AuditLog log) {
+        return new AuditEntry()
+                .id(log.getId())
+                .createdAt(log.getCreatedAt())
+                .actorId(log.getActorId())
+                .actorRole(ApiEnums.role(log.getActorRole()))
+                .action(log.getAction())
+                .fromStatus(log.getFromStatus())
+                .toStatus(log.getToStatus())
+                .comment(log.getComment())
+                // Генератор инициализирует details пустой картой; явно убираем поле из ответа.
+                .details(null);
     }
 
     private Request loadExisting(UUID requestId) {
