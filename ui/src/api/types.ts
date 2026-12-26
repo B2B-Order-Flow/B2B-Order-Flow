@@ -125,6 +125,14 @@ export interface CompanyView {
   createdAt: string;
 }
 
+export interface CompanyMemberView {
+  userId: string;
+  login: string;
+  fullName: string;
+  roles: CompanyRole[];
+  addedAt: string;
+}
+
 export interface CompanyDecisionRequest {
   reason?: string;
   comment?: string;
