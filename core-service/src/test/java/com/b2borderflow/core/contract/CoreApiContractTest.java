@@ -57,6 +57,13 @@ class CoreApiContractTest {
             "/internal/v1/companies/{companyId}/members/{userId}/roles", new String[]{"put"},
             "/internal/v1/companies/{companyId}/members/{userId}", new String[]{"delete"});
 
+    private static final Map<String, String[]> INVITATION_OPERATIONS = Map.of(
+            "/internal/v1/requests/{requestId}/invitations", new String[]{"post"},
+            "/internal/v1/invitations/{invitationId}", new String[]{"get"},
+            "/internal/v1/invitations/{invitationId}/accept", new String[]{"post"},
+            "/internal/v1/invitations/{invitationId}/reject", new String[]{"post"},
+            "/internal/v1/invitations/{invitationId}/revoke", new String[]{"post"});
+
     private static final Set<String> EXISTING_API_TAGS = Set.of(
             "Auth", "Companies", "Admin", "Requests", "Workflow",
             "Stages", "Sla", "Notifications", "Events", "Users");
@@ -547,6 +554,56 @@ class CoreApiContractTest {
                 "Контракт регистрации должен фиксировать правило одна компания на аккаунт");
         assertTrue(registration.contains("REJECTED") && registration.contains("повторная подача"),
                 "Контракт регистрации должен описывать повторную подачу отклонённой компании");
+    }
+
+    /**
+     * Приглашения — отдельный тег и отдельный контроллер. Контракт фиксирует четыре
+     * обязательных действия, адресата без членства и то, что до принятия доступны только
+     * сведения приглашения, а не карточка заявки.
+     */
+    @Test
+    void invitationOperationsAreDeclaredWithOwnTagAndResponseSchema() {
+        for (Map.Entry<String, String[]> entry : INVITATION_OPERATIONS.entrySet()) {
+            for (String method : entry.getValue()) {
+                Map<String, Object> operation = operation(entry.getKey(), method);
+                assertNotNull(operation.get("operationId"),
+                        "У операции " + method.toUpperCase() + " " + entry.getKey() + " нет operationId");
+                assertEquals(List.of("Invitations"),
+                        asList(operation.get("tags"), entry.getKey() + " " + method + ": tags"));
+                Map<String, Object> responses = asMap(operation.get("responses"),
+                        entry.getKey() + " " + method + ": responses");
+                assertTrue(responses.containsKey("401"),
+                        method.toUpperCase() + " " + entry.getKey() + " не описывает ответ 401");
+                String success = method.equals("get") || entry.getKey().contains("/accept")
+                        || entry.getKey().contains("/reject") || entry.getKey().contains("/revoke")
+                        ? "200" : "201";
+                assertEquals("#/components/schemas/RequestInvitationView",
+                        responseSchemaRef(entry.getKey(), method, success),
+                        method.toUpperCase() + " " + entry.getKey() + " возвращает RequestInvitationView");
+            }
+        }
+        assertEquals("#/components/schemas/RequestInvitationView",
+                responseSchemaRef("/internal/v1/requests/{requestId}/invitations", "post", "201"));
+        assertEquals(Set.of("PENDING", "ACCEPTED", "REJECTED", "REVOKED"),
+                new HashSet<>(asList(schema("InvitationState").get("enum"), "InvitationState.enum")));
+        assertEquals(Set.of("VIEWER"),
+                new HashSet<>(asList(schema("InvitationAccessRole").get("enum"),
+                        "InvitationAccessRole.enum")));
+        assertEquals(Set.of("login"),
+                new HashSet<>(asList(schema("CreateRequestInvitationPayload").get("required"),
+                        "CreateRequestInvitationPayload.required")));
+        assertMinLength("CreateRequestInvitationPayload", "login");
+        assertTrue(asList(schema("NotificationEventType").get("enum"),
+                        "NotificationEventType.enum").contains("REQUEST_INVITED"),
+                "Адресату приглашения должно быть описано событие REQUEST_INVITED");
+        String createDescription = String.valueOf(operation(
+                "/internal/v1/requests/{requestId}/invitations", "post").get("description"));
+        assertTrue(createDescription.contains("CLIENT_ADMIN") && createDescription.contains("USER_NOT_FOUND"),
+                "Контракт создания приглашения должен фиксировать ограничения ролей и неизвестный логин");
+        String getDescription = String.valueOf(operation("/internal/v1/invitations/{invitationId}", "get")
+                .get("description"));
+        assertTrue(getDescription.contains("без карточки"),
+                "GET приглашения не должен раскрывать данные заявки до принятия");
     }
 
     private static void assertInternalTokenOnly(String path, String method) {
