@@ -6,11 +6,13 @@ import Tooltip from '@mui/material/Tooltip';
 import Typography from '@mui/material/Typography';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRef, useState, type FormEvent } from 'react';
+import { Navigate, useLocation } from 'react-router';
 import { companiesApi, queryKeys } from '../api/endpoints';
 import { errorMessage, isApiError } from '../api/errors';
 import { newIdempotencyKey } from '../api/client';
 import type { CompanyView } from '../api/types';
 import { CompanyStatusBadge } from '../components/StatusBadge';
+import { ErrorState, LoadingState } from '../components/states';
 import { FieldRow, TextField } from '../components/ui/FormField';
 import { Notice } from '../components/ui/Notice';
 import { Columns, Muted, Page, PageTitle, Panel } from '../components/ui/Panel';
@@ -53,40 +55,51 @@ function serverFieldErrors(error: unknown): Errors {
 
 // UI-03. Регистрация компании (ui-requirements.md §6.3, макет «UI-03 Регистрация компании»).
 export function CompanyNewPage() {
-  const { user, company } = useSession();
-  const [resubmit, setResubmit] = useState(false);
-
-  if (company && !resubmit) {
-    return <CompanyStatusView companyId={company.id} onResubmit={() => setResubmit(true)} />;
+  const { user, company, activeRole } = useSession();
+  const location = useLocation();
+  const [resubmit, setResubmit] = useState(location.state?.resubmit === true);
+  const details = useQuery({
+    queryKey: queryKeys.company(company?.id ?? ''),
+    queryFn: () => companiesApi.get(company!.id),
+    enabled: Boolean(company),
+    retry: false,
+  });
+  if (activeRole === 'CLIENT_OWNER' && (!company || (details.data ?? company).status === 'ACTIVE')) {
+    return <Navigate to="/company" replace />;
   }
-  return <CompanyForm login={user?.login ?? ''} prefillFrom={resubmit ? company?.id : undefined} />;
+  if (company && details.isPending) return <LoadingState />;
+  if (company && details.isError) return <ErrorState error={details.error} onRetry={() => void details.refetch()} />;
+  if (details.data && !(resubmit && details.data.status === 'REJECTED')) {
+    return <CompanyStatusView view={details.data} onResubmit={() => setResubmit(true)} />;
+  }
+  return <CompanyForm login={user?.login ?? ''} previous={details.data} onRegistered={() => setResubmit(false)} />;
 }
 
-function CompanyForm({ login, prefillFrom }: { login: string; prefillFrom?: string }) {
+function CompanyForm({
+  login,
+  previous,
+  onRegistered,
+}: {
+  login: string;
+  previous?: CompanyView;
+  onRegistered: () => void;
+}) {
   const queryClient = useQueryClient();
-  const previous = useQuery({
-    queryKey: queryKeys.company(prefillFrom ?? ''),
-    queryFn: () => companiesApi.get(prefillFrom!),
-    enabled: Boolean(prefillFrom),
-  });
-  const [form, setForm] = useState<Form | null>(prefillFrom ? null : EMPTY);
+  const [current, setForm] = useState<Form>(() =>
+    previous
+      ? {
+          name: previous.name,
+          inn: previous.inn,
+          kpp: previous.kpp ?? '',
+          ogrn: previous.ogrn ?? '',
+          legalAddress: previous.legalAddress ?? '',
+        }
+      : EMPTY,
+  );
   const [errors, setErrors] = useState<Errors>({});
   const [error, setError] = useState<unknown>(null);
   const [submitting, setSubmitting] = useState(false);
   const idempotencyKey = useRef(newIdempotencyKey());
-
-  // Повторная подача: форма заполняется реквизитами отклонённой компании (SC-00 A1)
-  const current: Form =
-    form ??
-    (previous.data
-      ? {
-          name: previous.data.name,
-          inn: previous.data.inn,
-          kpp: previous.data.kpp ?? '',
-          ogrn: previous.data.ogrn ?? '',
-          legalAddress: previous.data.legalAddress ?? '',
-        }
-      : EMPTY);
 
   const set = (key: keyof Form) => (value: string) => {
     // Другие данные — другой запрос: новый ключ идемпотентности
@@ -101,7 +114,7 @@ function CompanyForm({ login, prefillFrom }: { login: string; prefillFrom?: stri
     setSubmitting(true);
     setError(null);
     try {
-      await companiesApi.register(
+      const registered = await companiesApi.register(
         {
           name: current.name.trim(),
           inn: current.inn.trim(),
@@ -111,6 +124,8 @@ function CompanyForm({ login, prefillFrom }: { login: string; prefillFrom?: stri
         },
         idempotencyKey.current,
       );
+      queryClient.setQueryData(queryKeys.company(registered.id), registered);
+      onRegistered();
       await queryClient.invalidateQueries({ queryKey: queryKeys.me });
     } catch (cause) {
       setErrors(serverFieldErrors(cause));
@@ -248,18 +263,12 @@ function LoginHint({ login }: { login: string }) {
 }
 
 /** Компания уже отправлена: «На подтверждении» или «Отклонена» с причиной и повторной подачей (EC-14, SC-00 A1). */
-function CompanyStatusView({ companyId, onResubmit }: { companyId: string; onResubmit: () => void }) {
-  const { user, company } = useSession();
-  const details = useQuery({
-    queryKey: queryKeys.company(companyId),
-    queryFn: () => companiesApi.get(companyId),
-    retry: false,
-  });
-  const view: Partial<CompanyView> = details.data ?? company ?? {};
+function CompanyStatusView({ view, onResubmit }: { view: CompanyView; onResubmit: () => void }) {
+  const { user } = useSession();
   const rejected = view.status === 'REJECTED';
 
   return (
-    <Page testId="company-status">
+    <Page testId="company-registration-status">
       <PageTitle>{t.title}</PageTitle>
       <Muted>{rejected ? t.rejectedIntro : t.pendingIntro}</Muted>
       <Columns>

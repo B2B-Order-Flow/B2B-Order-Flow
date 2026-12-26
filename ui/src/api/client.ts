@@ -98,7 +98,8 @@ async function send(
     if (error.status === 401 && error.code !== 'INVALID_CREDENTIALS' && !options.skipAuthHandling) {
       config.onUnauthorized();
     }
-    if (error.status === 403 && error.code === 'ACCESS_DENIED') config.onAccessDenied();
+    if (error.status === 403 && (error.code === 'ACCESS_DENIED' || error.code === 'MEMBERSHIP_REVOKED'))
+      config.onAccessDenied();
     throw error;
   }
   return response;
