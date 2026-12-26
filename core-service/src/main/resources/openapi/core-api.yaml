@@ -1024,8 +1024,10 @@ paths:
       summary: История действий по заявке
       description: |
         Для клиента и наблюдателя возвращаются только клиентские события (см. AuditEntry)
-        с полями `id`, `createdAt`, `actorId`, `actorRole`, `action`, `fromStatus`,
-        `toStatus`, `comment`; `details`, `correlationId`, `companyId`, `requestId`,
+        с полями `id`, `createdAt`, `action`, `fromStatus`, `toStatus`, `comment`.
+        `actorId` и `actorRole` присутствуют только у событий пользователя с клиентской
+        ролью; для событий сотрудников оператора эти поля отсутствуют. `details`,
+        `correlationId`, `companyId`, `requestId`,
         `entityType`, `entityId` в клиентском ответе отсутствуют. Доступ по принятому
         приглашению даёт клиентскую историю указанной заявки; до принятия, после отказа
         и отзыва — `404 NOT_FOUND`. Операторские роли видят полный набор полей.
@@ -3669,8 +3671,10 @@ components:
       type: object
       description: |
         Запись истории. Для клиентской истории и истории наблюдателя заполняются только
-        `id`, `createdAt`, `actorId`, `actorRole`, `action`, `fromStatus`, `toStatus` и
-        `comment`; служебные поля `correlationId`, `companyId`, `requestId`, `entityType`,
+        `id`, `createdAt`, `action`, `fromStatus`, `toStatus` и `comment`. Поля `actorId`
+        и `actorRole` заполняются только для события пользователя с клиентской ролью;
+        для событий сотрудников оператора они отсутствуют. Служебные поля
+        `correlationId`, `companyId`, `requestId`, `entityType`,
         `entityId` и `details` (включая правила маршрутизации `requiredByRules`) в клиентском ответе
         отсутствуют. Полный набор полей доступен только ролям оператора.
       required: [id, action, createdAt]
@@ -3686,8 +3690,14 @@ components:
         actorId:
           type: string
           format: uuid
+          description: |
+            В клиентской истории заполняется только у события пользователя с клиентской
+            ролью; для событий сотрудников оператора поле отсутствует.
         actorRole:
           $ref: '#/components/schemas/Role'
+          description: |
+            В клиентской истории заполняется только у события пользователя с клиентской
+            ролью; для событий сотрудников оператора поле отсутствует.
         companyId:
           type: string
           format: uuid

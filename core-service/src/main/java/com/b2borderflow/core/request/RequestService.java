@@ -289,21 +289,27 @@ public class RequestService {
 
     /**
      * Клиентская история: только поля, нужные интерфейсу (время, действие, переход,
-     * автор и комментарий). details, correlationId, companyId, requestId, entityType и
-     * entityId не раскрываются: в details могут быть правила маршрутизации и служебные id.
+     * комментарий; автор — только у события пользователя с клиентской ролью).
+     * details, correlationId, companyId, requestId, entityType и entityId не раскрываются:
+     * в details могут быть правила маршрутизации и служебные id, а автор оператора —
+     * внутренняя информация.
      */
     private AuditEntry toClientAuditEntry(AuditLog log) {
-        return new AuditEntry()
+        AuditEntry entry = new AuditEntry()
                 .id(log.getId())
                 .createdAt(log.getCreatedAt())
-                .actorId(log.getActorId())
-                .actorRole(ApiEnums.role(log.getActorRole()))
                 .action(log.getAction())
                 .fromStatus(log.getFromStatus())
                 .toStatus(log.getToStatus())
                 .comment(log.getComment())
                 // Генератор инициализирует details пустой картой; явно убираем поле из ответа.
                 .details(null);
+        // Личность сотрудника оператора клиенту не раскрывается: actorId/actorRole
+        // остаются только у событий, совершённых пользователем с клиентской ролью.
+        if (log.getActorRole() != null && log.getActorRole().isClientRole()) {
+            entry.actorId(log.getActorId()).actorRole(ApiEnums.role(log.getActorRole()));
+        }
+        return entry;
     }
 
     private Request loadExisting(UUID requestId) {

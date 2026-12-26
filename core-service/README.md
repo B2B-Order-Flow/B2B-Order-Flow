@@ -86,8 +86,9 @@ SLA-таймеры, уведомления, маршрутизация T04+, э�
   и клиентский план маршрута (`GET …/route` с названиями и статусами этапов без
   `queueRole`, `requiredByRules`, исполнителей и SLA), а также отфильтрованная клиентская
   история (белый список `ClientHistoryVisibility`). В клиентской истории только `id`,
-  `createdAt`, `actorId`, `actorRole`, `action`, `fromStatus`, `toStatus` и `comment`;
-  `details` (включая `requiredByRules`), `correlationId`, `companyId`, `requestId`,
+  `createdAt`, `action`, `fromStatus`, `toStatus` и `comment`; `actorId` и `actorRole`
+  остаются только у событий пользователя с клиентской ролью, а для событий сотрудников
+  оператора отсутствуют. `details` (включая `requiredByRules`), `correlationId`, `companyId`, `requestId`,
   `entityType`, `entityId` отсутствуют — полный набор отдаётся только оператору. В список
   заявок попадает только эта заявка сверх обычных прав; очередь менеджера
   (`unassigned=true`) по-прежнему отбирает заявки только по правилам роли (обязательные

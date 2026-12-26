@@ -88,7 +88,15 @@ class RequestInvitationReadIntegrationTest extends WeekThreeApiSupport {
                 .findFirst()
                 .orElseThrow();
         assertThat(clientTermsEntry.keySet()).isSubsetOf(CLIENT_AUDIT_FIELDS);
-        assertThat(clientTermsEntry).doesNotContainKey("details");
+        assertThat(clientTermsEntry).doesNotContainKeys("details", "actorId", "actorRole");
+
+        // Событие клиента сохраняет автора; событие сотрудника оператора — нет.
+        Map<String, Object> clientSubmittedEntry = history.stream()
+                .filter(entry -> "REQUEST_SUBMITTED".equals(entry.get("action")))
+                .findFirst()
+                .orElseThrow();
+        assertThat(clientSubmittedEntry).containsEntry("actorRole", "CLIENT_OWNER");
+        assertThat(clientSubmittedEntry.get("actorId")).isNotNull();
 
         // Оператор по-прежнему получает полную служебную запись с requiredByRules.
         ApiResponse managerHistory = get(historyPath(flow.requestId()), flow.managerToken(), Role.SALES_MANAGER);
@@ -98,6 +106,8 @@ class RequestInvitationReadIntegrationTest extends WeekThreeApiSupport {
                 .findFirst()
                 .orElseThrow();
         assertThat(managerTermsEntry).containsKey("details");
+        assertThat(managerTermsEntry).containsEntry("actorRole", "SALES_MANAGER");
+        assertThat(managerTermsEntry.get("actorId")).isNotNull();
         @SuppressWarnings("unchecked")
         Map<String, Object> managerDetails = (Map<String, Object>) managerTermsEntry.get("details");
         assertThat(listOf(managerDetails.get("requiredByRules"))).isNotEmpty();

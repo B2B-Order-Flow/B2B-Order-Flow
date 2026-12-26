@@ -625,6 +625,15 @@ class CoreApiContractTest {
                 "AuditEntry должен запрещать details и служебные поля в клиентской истории");
         assertTrue(auditEntryDescription.contains("requiredByRules"),
                 "Клиентская история не должна раскрывать правила маршрутизации");
+        assertTrue(auditEntryDescription.contains("actorId")
+                        && auditEntryDescription.contains("сотрудников оператора"),
+                "AuditEntry должен скрывать actorId/actorRole событий сотрудников оператора в клиентской истории");
+        for (String field : List.of("actorId", "actorRole")) {
+            Map<String, Object> property = asMap(properties("AuditEntry").get(field),
+                    "AuditEntry." + field);
+            assertTrue(String.valueOf(property.get("description")).contains("сотрудников оператора"),
+                    "AuditEntry." + field + " должен описывать отсутствие в событиях оператора");
+        }
         String routeDescription = String.valueOf(operation("/internal/v1/requests/{requestId}/route", "get")
                 .get("description"));
         assertTrue(routeDescription.contains("принятому") && routeDescription.contains("отказа"),
