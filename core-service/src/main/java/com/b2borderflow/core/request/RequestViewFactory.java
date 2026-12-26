@@ -14,6 +14,7 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 import org.springframework.stereotype.Component;
@@ -41,14 +42,33 @@ public class RequestViewFactory {
     }
 
     public RequestView toView(Request request, CurrentUser viewer, List<Warning> warnings) {
+        return toView(request, viewer, warnings, false);
+    }
+
+    /**
+     * @param forceClientView клиентская версия карточки независимо от активной роли
+     *                        (например, чтение только по приглашению наблюдателя)
+     */
+    public RequestView toView(Request request, CurrentUser viewer, List<Warning> warnings,
+                              boolean forceClientView) {
         Company company = companyRepository.findById(request.getCompanyId()).orElse(null);
         List<ServiceOffer> offers = serviceOfferRepository.findByRequestIdOrderByPositionAsc(request.getId());
         List<RequestStage> stages = stageRepository
                 .findByRequestIdAndRouteVersionOrderByCreatedAtAsc(request.getId(), request.getRouteVersion());
-        return buildView(request, viewer, offers, stages, company, warnings);
+        return buildView(request, viewer, offers, stages, company, warnings, forceClientView);
     }
 
     public List<RequestView> toViews(List<Request> requests, CurrentUser viewer) {
+        return toViews(requests, viewer, Set.of());
+    }
+
+    /**
+     * @param forceClientViewRequestIds заявки, доступные только по приглашению:
+     *                                  для них даже операторская активная роль не должна
+     *                                  раскрывать служебные поля клиентской карточки
+     */
+    public List<RequestView> toViews(List<Request> requests, CurrentUser viewer,
+                                     Set<UUID> forceClientViewRequestIds) {
         if (requests.isEmpty()) {
             return List.of();
         }
@@ -79,14 +99,16 @@ public class RequestViewFactory {
                             .filter(stage -> stage.getRouteVersion() == request.getRouteVersion())
                             .toList(),
                     companiesById.get(request.getCompanyId()),
-                    List.of()));
+                    List.of(),
+                    forceClientViewRequestIds.contains(request.getId())));
         }
         return views;
     }
 
     private RequestView buildView(Request request, CurrentUser viewer, Collection<ServiceOffer> offers,
-                                  Collection<RequestStage> stages, Company company, List<Warning> warnings) {
-        boolean clientView = isClientView(viewer);
+                                  Collection<RequestStage> stages, Company company, List<Warning> warnings,
+                                  boolean forceClientView) {
+        boolean clientView = forceClientView || isClientView(viewer);
 
         List<ServiceOfferView> offerViews = offers.stream()
                 .map(this::toOfferView)
@@ -189,7 +211,7 @@ public class RequestViewFactory {
     }
 
     /** Клиент видит клиентскую версию карточки, даже если у него есть и операторская роль. */
-    private static boolean isClientView(CurrentUser viewer) {
+    public static boolean isClientView(CurrentUser viewer) {
         if (viewer == null) {
             // Системный актор (фоновые переходы) видит служебную версию карточки.
             return false;
@@ -198,7 +220,9 @@ public class RequestViewFactory {
         if (active != null) {
             return active.isClientRole();
         }
-        return !viewer.roles().isEmpty() && viewer.roles().stream().allMatch(Role::isClientRole);
+        // Пользователь без ролей — приглашённый наблюдатель, которому доступна
+        // только клиентская версия карточки.
+        return viewer.roles().isEmpty() || viewer.roles().stream().allMatch(Role::isClientRole);
     }
 
     /** Предупреждение о сбое интеграции для ответа на отправку (EC-10). */

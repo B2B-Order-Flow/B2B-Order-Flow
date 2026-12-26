@@ -6,6 +6,9 @@ import com.b2borderflow.core.cancellation.CancellationStatus;
 import com.b2borderflow.core.domain.Role;
 import com.b2borderflow.core.error.ApiException;
 import com.b2borderflow.core.error.ErrorCode;
+import com.b2borderflow.core.invitation.InvitationState;
+import com.b2borderflow.core.invitation.RequestInvitation;
+import com.b2borderflow.core.invitation.RequestInvitationRepository;
 import com.b2borderflow.core.security.CurrentUser;
 import jakarta.persistence.criteria.Predicate;
 import jakarta.persistence.criteria.Root;
@@ -29,15 +32,18 @@ public class RequestAccessPolicy {
     private final RequestStageRepository stageRepository;
     private final AuditService auditService;
     private final CancellationRequestRepository cancellationRequestRepository;
+    private final RequestInvitationRepository invitationRepository;
 
     public RequestAccessPolicy(ExternalCheckRepository externalCheckRepository,
                                RequestStageRepository stageRepository,
                                AuditService auditService,
-                               CancellationRequestRepository cancellationRequestRepository) {
+                               CancellationRequestRepository cancellationRequestRepository,
+                               RequestInvitationRepository invitationRepository) {
         this.externalCheckRepository = externalCheckRepository;
         this.stageRepository = stageRepository;
         this.auditService = auditService;
         this.cancellationRequestRepository = cancellationRequestRepository;
+        this.invitationRepository = invitationRepository;
     }
 
     public void assertCanView(Request request, CurrentUser user) {
@@ -78,6 +84,57 @@ public class RequestAccessPolicy {
         return stageRepository.existsByRequestIdAndAssigneeId(request.getId(), user.id())
                 || stageRepository.existsByRequestIdAndQueueRoleAndStatus(
                         request.getId(), role, RequestStageStatus.QUEUED);
+    }
+
+    /** Доступ по роли, членству или операторскому назначению — без приглашений. */
+    public boolean hasRoleAccess(Request request, CurrentUser user) {
+        try {
+            return canView(request, user);
+        } catch (ApiException ex) {
+            return false;
+        }
+    }
+
+    /** Принятое приглашение адресата к этой заявке (отозванное и отклонённое не считается). */
+    public boolean hasAcceptedInvitation(Request request, CurrentUser user) {
+        return !request.isDeleted()
+                && invitationRepository.existsByRequestIdAndUserIdAndState(
+                        request.getId(), user.id(), InvitationState.ACCEPTED);
+    }
+
+    /**
+     * Чтение заявки: обычное право по роли/членству или принятое приглашение адресата.
+     * Приглашение даёт только чтение этой заявки; остальные операции используют
+     * {@link #assertCanView(Request, CurrentUser)} и собственные проверки роли.
+     */
+    public boolean canRead(Request request, CurrentUser user) {
+        if (request.isDeleted()) {
+            return false;
+        }
+        if (hasAcceptedInvitation(request, user)) {
+            return true;
+        }
+        try {
+            return canView(request, user);
+        } catch (ApiException ex) {
+            // Адресат без активной роли: до принятия, после отказа или отзыва
+            // отвечаем 404 и не раскрываем данные заявки. Пользователь без ролей
+            // не получает доступ и к другим заявкам компании (никакой роли для этого нет).
+            if (user.roles().isEmpty()
+                    || invitationRepository.existsByRequestIdAndUserId(request.getId(), user.id())) {
+                return false;
+            }
+            throw ex;
+        }
+    }
+
+    /** Единая проверка чтения карточки и истории; чужая заявка остаётся 404 (EC-16). */
+    public void assertCanRead(Request request, CurrentUser user) {
+        if (!canRead(request, user)) {
+            auditService.recordDeniedAccess(user, request.getCompanyId(), request.getId(),
+                    "Пользователь не имеет доступа к заявке");
+            throw ApiException.notFound("Заявка не найдена");
+        }
     }
 
     /** Заявка в очереди менеджеров: данные проверены, менеджера ещё нет. */
@@ -135,6 +192,46 @@ public class RequestAccessPolicy {
                     criteriaBuilder.or(
                             criteriaBuilder.equal(root.get("managerId"), user.id()),
                             criteriaBuilder.exists(stageSubquery)));
+        };
+    }
+
+    /**
+     * Выборка GET /requests: заявки по обычному праву и по принятым приглашениям.
+     * Для архива и остальных выборок остаётся {@link #visibleTo(CurrentUser)}:
+     * приглашение не открывает другие заявки компании и выгрузки.
+     */
+    public Specification<Request> visibleToForRead(CurrentUser user) {
+        if (!invitationRepository.existsByUserId(user.id())) {
+            return visibleTo(user);
+        }
+        Specification<Request> invitations = acceptedInvitations(user.id());
+        if (user.roles().isEmpty()) {
+            return invitations;
+        }
+        try {
+            Role role = user.effectiveActiveRole();
+            if (role == Role.ADMIN) {
+                return invitations;
+            }
+            return visibleTo(user).or(invitations);
+        } catch (ApiException ex) {
+            // Приглашение — самостоятельное основание чтения: если активную роль
+            // выбрать нельзя (несколько ролей без заголовка, отозванная роль),
+            // список всё равно показывает заявки, принятые по приглашению.
+            return invitations;
+        }
+    }
+
+    private static Specification<Request> acceptedInvitations(UUID userId) {
+        return (root, query, criteriaBuilder) -> {
+            Predicate notDeleted = criteriaBuilder.isNull(root.get("deletedAt"));
+            Subquery<UUID> invitationSubquery = query.subquery(UUID.class);
+            Root<RequestInvitation> invitation = invitationSubquery.from(RequestInvitation.class);
+            invitationSubquery.select(invitation.get("id")).where(
+                    criteriaBuilder.equal(invitation.get("requestId"), root.get("id")),
+                    criteriaBuilder.equal(invitation.get("userId"), userId),
+                    criteriaBuilder.equal(invitation.get("state"), InvitationState.ACCEPTED));
+            return criteriaBuilder.and(notDeleted, criteriaBuilder.exists(invitationSubquery));
         };
     }
 

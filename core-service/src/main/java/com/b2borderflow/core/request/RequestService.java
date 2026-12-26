@@ -9,6 +9,7 @@ import com.b2borderflow.core.api.model.RequestView;
 import com.b2borderflow.core.api.model.UpdateRequestPayload;
 import com.b2borderflow.core.api.support.ApiEnums;
 import com.b2borderflow.core.audit.AuditAction;
+import com.b2borderflow.core.audit.ClientHistoryVisibility;
 import com.b2borderflow.core.audit.AuditLog;
 import com.b2borderflow.core.audit.AuditLogRepository;
 import com.b2borderflow.core.audit.AuditService;
@@ -28,6 +29,7 @@ import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -187,8 +189,11 @@ public class RequestService {
     public RequestView get(UUID requestId) {
         CurrentUser actor = currentUserProvider.current();
         Request request = loadExisting(requestId);
-        accessPolicy.assertCanView(request, actor);
-        return viewFactory.toView(request, actor, List.of());
+        accessPolicy.assertCanRead(request, actor);
+        // Доступ только по приглашению всегда даёт клиентскую версию карточки,
+        // даже если у адресата есть другая активная роль (например, операторская).
+        return viewFactory.toView(request, actor, List.of(),
+                !accessPolicy.hasRoleAccess(request, actor));
     }
 
     @Transactional(readOnly = true)
@@ -196,7 +201,7 @@ public class RequestService {
                             int page, int size, String sort) {
         CurrentUser actor = currentUserProvider.current();
         Pageable pageable = pageable(page, size, sort);
-        Specification<Request> specification = accessPolicy.visibleTo(actor);
+        Specification<Request> specification = accessPolicy.visibleToForRead(actor);
         if (status != null) {
             specification = specification.and((root, query, cb) -> cb.equal(root.get("status"), status));
         }
@@ -217,19 +222,30 @@ public class RequestService {
                 .totalElements(result.getTotalElements())
                 .totalPages(result.getTotalPages());
 
+        Set<UUID> forceClientView = result.getContent().stream()
+                .filter(request -> !accessPolicy.hasRoleAccess(request, actor))
+                .map(Request::getId)
+                .collect(Collectors.toSet());
         return new RequestPage()
                 .page(pageInfo)
-                .content(viewFactory.toViews(result.getContent(), actor));
+                .content(viewFactory.toViews(result.getContent(), actor, forceClientView));
     }
 
     @Transactional(readOnly = true)
     public AuditEntryPage history(UUID requestId, int page, int size) {
         CurrentUser actor = currentUserProvider.current();
         Request request = loadExisting(requestId);
-        accessPolicy.assertCanView(request, actor);
+        accessPolicy.assertCanRead(request, actor);
 
         Pageable pageable = PageRequest.of(page, size, Sort.by(Sort.Direction.ASC, "createdAt"));
-        Page<AuditLog> result = auditLogRepository.findByRequestIdOrderByCreatedAtAsc(requestId, pageable);
+        // Наблюдателю и клиенту история видна только в клиентском объёме; служебные
+        // записи (доступ, приглашения, маршрут, SLA, экспорт) остаются внутренними.
+        boolean clientView = !accessPolicy.hasRoleAccess(request, actor)
+                || RequestViewFactory.isClientView(actor);
+        Page<AuditLog> result = clientView
+                ? auditLogRepository.findByRequestIdAndActionInOrderByCreatedAtAsc(
+                        requestId, ClientHistoryVisibility.visibleActions(), pageable)
+                : auditLogRepository.findByRequestIdOrderByCreatedAtAsc(requestId, pageable);
 
         PageInfo pageInfo = new PageInfo()
                 .number(result.getNumber())
