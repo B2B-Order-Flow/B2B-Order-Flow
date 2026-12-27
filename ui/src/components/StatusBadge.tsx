@@ -67,8 +67,8 @@ export function StatusBadge({ status, testId = 'status-badge' }: { status: Reque
   return <Chip tone={STATUS_TONES[status]} label={texts.requestStatus[status].label} testId={testId} />;
 }
 
-export function CompanyStatusBadge({ status }: { status: CompanyStatus }) {
-  return <Chip tone={COMPANY_TONES[status]} label={texts.companyStatus[status]} testId="company-status" />;
+export function CompanyStatusBadge({ status, testId = 'company-status' }: { status: CompanyStatus; testId?: string }) {
+  return <Chip tone={COMPANY_TONES[status]} label={texts.companyStatus[status]} testId={testId} />;
 }
 
 /** Метка «Ошибка проверки данных» (EC-10) — только оператору. */

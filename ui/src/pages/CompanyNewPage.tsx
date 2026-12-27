@@ -268,7 +268,7 @@ function CompanyStatusView({ view, onResubmit }: { view: CompanyView; onResubmit
   const rejected = view.status === 'REJECTED';
 
   return (
-    <Page testId="company-registration-status">
+    <Page testId="company-status">
       <PageTitle>{t.title}</PageTitle>
       <Muted>{rejected ? t.rejectedIntro : t.pendingIntro}</Muted>
       <Columns>
@@ -277,7 +277,7 @@ function CompanyStatusView({ view, onResubmit }: { view: CompanyView; onResubmit
             <Typography variant="h2" component="h2">
               {view.name}
             </Typography>
-            {view.status ? <CompanyStatusBadge status={view.status} /> : null}
+            <CompanyStatusBadge status={view.status} testId="company-status-badge" />
           </Box>
           {rejected ? (
             <>

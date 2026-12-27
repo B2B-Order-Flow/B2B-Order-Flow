@@ -117,6 +117,19 @@ describe('сессия', () => {
 });
 
 describe('UI-03. Регистрация компании', () => {
+  it('company-status обозначает весь экран статуса регистрации, включая причину отказа и повторную подачу', async () => {
+    signIn('CLIENT_OWNER');
+    const rejected = { ...sokolov.companies![0], status: 'REJECTED', rejectReason: 'Исправьте адрес' };
+    mockApi({
+      'GET /me': () => jsonResponse(200, { ...sokolov, companies: [rejected] }),
+      'GET /companies/c-sokolov': () => jsonResponse(200, rejected),
+    });
+    renderApp('/company/new');
+    const status = await screen.findByTestId('company-status');
+    expect(status).toHaveTextContent(texts.companyStatus.REJECTED);
+    expect(status).toHaveTextContent(rejected.rejectReason);
+    expect(within(status).getByTestId('company-new-resubmit')).toBeVisible();
+  });
   it('ИНН не из справочника: плашка и ошибка под полем ИНН, компания не создана', async () => {
     signIn(null);
     const fetchMock = mockApi({
