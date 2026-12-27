@@ -314,6 +314,57 @@ async def request_history(request_id: str, request: Request, client: CoreClient 
     return await proxy(request, client, "GET", f"/api/v1/requests/{request_id}/history")
 
 
+def invitation_uuid(value: str, field: str) -> UUID:
+    try:
+        return UUID(value)
+    except ValueError as exc:
+        raise CoreClientError(
+            400, "MALFORMED_REQUEST", f"{field} должен быть UUID", correlation_id_context.get(), False
+        ) from exc
+
+
+@app.get("/api/v1/requests/{request_id}/invitations", operation_id="listRequestInvitations")
+async def list_request_invitations(request_id: str, request: Request, client: CoreClient = Depends(get_core_client)):
+    path = f"/api/v1/requests/{invitation_uuid(request_id, 'requestId')}/invitations"
+    return await proxy(request, client, "GET", path)
+
+
+@app.post("/api/v1/requests/{request_id}/invitations", operation_id="createRequestInvitation")
+async def create_request_invitation(request_id: str, request: Request, client: CoreClient = Depends(get_core_client)):
+    path = f"/api/v1/requests/{invitation_uuid(request_id, 'requestId')}/invitations"
+    return await proxy(request, client, "POST", path, body=await read_body(request))
+
+
+@app.get("/api/v1/invitations/{invitation_id}", operation_id="getRequestInvitation")
+async def get_request_invitation(invitation_id: str, request: Request, client: CoreClient = Depends(get_core_client)):
+    path = f"/api/v1/invitations/{invitation_uuid(invitation_id, 'invitationId')}"
+    return await proxy(request, client, "GET", path)
+
+
+@app.post("/api/v1/invitations/{invitation_id}/accept", operation_id="acceptRequestInvitation")
+async def accept_request_invitation(
+    invitation_id: str, request: Request, client: CoreClient = Depends(get_core_client)
+):
+    path = f"/api/v1/invitations/{invitation_uuid(invitation_id, 'invitationId')}/accept"
+    return await proxy(request, client, "POST", path)
+
+
+@app.post("/api/v1/invitations/{invitation_id}/reject", operation_id="rejectRequestInvitation")
+async def reject_request_invitation(
+    invitation_id: str, request: Request, client: CoreClient = Depends(get_core_client)
+):
+    path = f"/api/v1/invitations/{invitation_uuid(invitation_id, 'invitationId')}/reject"
+    return await proxy(request, client, "POST", path)
+
+
+@app.post("/api/v1/invitations/{invitation_id}/revoke", operation_id="revokeRequestInvitation")
+async def revoke_request_invitation(
+    invitation_id: str, request: Request, client: CoreClient = Depends(get_core_client)
+):
+    path = f"/api/v1/invitations/{invitation_uuid(invitation_id, 'invitationId')}/revoke"
+    return await proxy(request, client, "POST", path)
+
+
 @app.api_route("/api/v1/requests/{request_id}/submit", methods=["POST"])
 async def submit_request(request_id: str, request: Request, client: CoreClient = Depends(get_core_client)):
     return await proxy(request, client, "POST", f"/api/v1/requests/{request_id}/submit", body=await read_body(request))
