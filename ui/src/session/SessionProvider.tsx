@@ -3,6 +3,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { configureApi } from '../api/client';
 import { authApi, queryKeys } from '../api/endpoints';
 import type { CompanyBrief, LoginRequest, Role, UserView } from '../api/types';
+import { useNotify } from '../components/Notifier';
 import { availableRoles, resolveActiveRole } from './roles';
 import { sessionStore } from './storage';
 
@@ -16,6 +17,8 @@ export interface Session {
   roles: Role[];
   /** null — гость: нет компании и ролей оператора. */
   activeRole: Role | null;
+  /** Профиль больше не содержит ранее выбранную роль. */
+  roleRevoked: boolean;
   /** Ошибка загрузки профиля (сбой связи) — экран показывает «Обновить». */
   profileError: unknown;
   login: (credentials: LoginRequest) => Promise<UserView>;
@@ -28,6 +31,7 @@ const SessionContext = createContext<Session | null>(null);
 
 export function SessionProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
+  const notify = useNotify();
   const [token, setToken] = useState<string | null>(() => sessionStore.getToken());
   const [storedRole, setStoredRole] = useState<Role | null>(() => sessionStore.getActiveRole());
   const logoutRef = useRef<(reason?: 'expired') => void>(() => undefined);
@@ -40,7 +44,12 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       getToken: () => sessionStore.getToken(),
       getActiveRole: () => sessionStore.getActiveRole(),
       onUnauthorized: () => logoutRef.current('expired'),
-      onAccessDenied: () => void queryClient.invalidateQueries({ queryKey: queryKeys.me }),
+      onAccessDenied: (error) => {
+        void queryClient.invalidateQueries({ queryKey: queryKeys.me }).then(() => {
+          // После обновления профиля прежний экран и его диалоги могут исчезнуть.
+          if (error.code === 'MEMBERSHIP_REVOKED' && sessionStore.getToken()) notify.error(error);
+        });
+      },
     }),
   );
 
@@ -53,14 +62,6 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
   const user = token ? meQuery.data : undefined;
   const activeRole = resolveActiveRole(user, storedRole);
-
-  // Роль из хранилища больше не принадлежит пользователю — запоминаем вычисленную
-  useEffect(() => {
-    if (user && activeRole !== storedRole) {
-      sessionStore.setActiveRole(activeRole);
-      setStoredRole(activeRole);
-    }
-  }, [user, activeRole, storedRole]);
 
   const logout = useCallback(
     (reason?: 'expired') => {
@@ -92,7 +93,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   );
 
   const setActiveRole = useCallback(
-    (role: Role) => {
+    (role: Role | null) => {
       sessionStore.setActiveRole(role);
       setStoredRole(role);
       // Данные другой роли не должны остаться на экране: сбрасываем всё, кроме профиля
@@ -100,6 +101,18 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     },
     [queryClient],
   );
+
+  // При автоматической смене роли сбрасываем те же данные, что и при ручной.
+  useEffect(() => {
+    if (!user || activeRole === storedRole) return;
+    if (storedRole === null) {
+      // Первый выбор роли после регистрации не должен отменять запросы нового экрана.
+      sessionStore.setActiveRole(activeRole);
+      setStoredRole(activeRole);
+    } else {
+      setActiveRole(activeRole);
+    }
+  }, [user, activeRole, storedRole, setActiveRole]);
 
   const reloadProfile = useCallback(() => void meQuery.refetch(), [meQuery]);
 
@@ -112,13 +125,14 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       company: user?.companies?.[0],
       roles: availableRoles(user),
       activeRole: user ? activeRole : null,
+      roleRevoked: Boolean(user && storedRole && activeRole !== storedRole),
       profileError: meQuery.error,
       login,
       logout,
       setActiveRole,
       reloadProfile,
     }),
-    [status, user, activeRole, meQuery.error, login, logout, setActiveRole, reloadProfile],
+    [status, user, activeRole, storedRole, meQuery.error, login, logout, setActiveRole, reloadProfile],
   );
 
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;

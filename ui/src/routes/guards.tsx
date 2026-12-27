@@ -7,7 +7,7 @@ import { useSession } from '../session/SessionProvider';
 
 /** Защищённая часть: без сессии — на вход с возвратом; пока грузится профиль — загрузка. */
 export function RequireAuth({ children }: { children: ReactNode }) {
-  const { status, profileError, reloadProfile } = useSession();
+  const { status, profileError, reloadProfile, roleRevoked, activeRole } = useSession();
   const location = useLocation();
 
   if (status === 'anonymous') {
@@ -22,6 +22,7 @@ export function RequireAuth({ children }: { children: ReactNode }) {
     );
   }
   if (status === 'loading') return <LoadingState />;
+  if (roleRevoked) return <Navigate to={homePath(activeRole)} replace />;
   return <>{children}</>;
 }
 

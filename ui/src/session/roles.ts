@@ -114,7 +114,7 @@ export type RouteAccess = 'any' | readonly (Role | null)[];
 const NOT_ADMIN_OR_GUEST: readonly Role[] = ROLE_ORDER.filter((r) => r !== 'ADMIN');
 
 export const routeAccess = {
-  companyNew: [null],
+  companyNew: [null, 'CLIENT_OWNER'],
   company: COMPANY_ROLES,
   adminCompanies: ['ADMIN'],
   requests: NOT_ADMIN_OR_GUEST.filter((r) => r !== 'CLIENT_ADMIN'),

@@ -11,6 +11,8 @@ import type {
   CommercialTermsPayload,
   OperatorUserView,
   CompanyDecisionRequest,
+  CompanyMemberView,
+  CompanyRole,
   CompanyStatus,
   CompanyView,
   ConfirmCostsPayload,
@@ -50,6 +52,19 @@ export const authApi = {
   login: (body: LoginRequest) => api.post<LoginResponse>('/auth/login', { body, skipAuthHandling: true }),
   register: (body: RegisterUserRequest) => api.post<UserView>('/auth/register', { body, skipAuthHandling: true }),
   me: () => api.get<UserView>('/me'),
+};
+
+export const membersApi = {
+  list: (companyId: string, signal?: AbortSignal) =>
+    api.get<{ content: CompanyMemberView[] }>(`/companies/${companyId}/members`, { signal }),
+  add: (companyId: string, login: string, roles: CompanyRole[]) =>
+    api.post<CompanyMemberView>(`/companies/${companyId}/members`, {
+      body: { login, roles },
+      idempotencyKey: newIdempotencyKey(),
+    }),
+  update: (companyId: string, userId: string, roles: CompanyRole[]) =>
+    api.put<CompanyMemberView>(`/companies/${companyId}/members/${userId}/roles`, { body: { roles } }),
+  remove: (companyId: string, userId: string) => api.delete<void>(`/companies/${companyId}/members/${userId}`),
 };
 
 export const companiesApi = {
@@ -188,6 +203,7 @@ export const queryKeys = {
   exportCommand: (id: string) => ['export-command', id] as const,
   me: ['me'] as const,
   company: (companyId: string) => ['company', companyId] as const,
+  members: (companyId: string) => ['company-members', companyId] as const,
   companiesForConfirmation: (query: object) => ['admin', 'companies', query] as const,
   requests: (query: object) => ['requests', query] as const,
   requestsAll: ['requests'] as const,
