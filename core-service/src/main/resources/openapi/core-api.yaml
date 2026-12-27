@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: B2B-Order-Flow Core API
-  version: 0.5.0
+  version: 0.6.0
   description: |
     Внутренний контракт транзакционного ядра B2B-Order-Flow. Единственный источник истины
     для API: серверные интерфейсы генерируются из этого файла (`openapi-generator`), контроллеры
@@ -53,6 +53,25 @@ info:
     членства сериализуются блокировками строк; конфликт блокировок — `409 CONFLICT`
     (`retryable: false`).
 
+    ## Приглашения в заявку
+    Операции `Invitations` приглашают зарегистрированного активного пользователя по логину
+    в одну конкретную заявку с правом `VIEWER`. Приглашать и отзывать приглашение может
+    владелец активной компании заявки или её автор, сохраняющий активное членство с
+    ролью `CLIENT_REQUESTER` или `CLIENT_OWNER` в этой компании; активная роль должна
+    принадлежать этому членству. `CLIENT_ADMIN` без авторства и без роли владельца, а
+    также автор, у которого остался только `CLIENT_ADMIN`, права приглашать не имеет. Приглашение
+    не создаёт членство в компании. Адресату в той же транзакции создаётся уведомление
+    `REQUEST_INVITED`; только адресат может принять или отклонить приглашение, в том числе
+    без членства и без `X-Active-Role`. До принятия доступны только сведения приглашения.
+    Принятое приглашение открывает чтение одной заявки (клиентская версия карточки),
+    её этапов, клиентского плана маршрута и клиентской истории без служебных полей;
+    остальные заявки компании, SLA, изменения, экспорт и вложения по нему недоступны.
+    Владелец или уполномоченный автор получает приглашения заявки через
+    `GET /internal/v1/requests/{requestId}/invitations`, чтобы отозвать их из карточки.
+    Отказ и отзыв закрывают доступ по приглашению; доступ
+    по другим действующим основаниям сохраняется. Машинные коды: `INVITATION_ALREADY_EXISTS`
+    (409), `INVITATION_NOT_PENDING` (409), `INVITATION_NOT_ACTIVE` (409).
+
     ## Недели 2 и 3
     Контракт недели 2 покрывает переходы SC-01: T04, T05, T07, T13, T14, T16, T18.
     Контракт недели 3 добавляет доработку и пересборку маршрута (T09, T09b, T10, T12),
@@ -74,6 +93,8 @@ tags:
     description: Компании-клиенты
   - name: CompanyMembers
     description: Управление сотрудниками компании-клиента
+  - name: Invitations
+    description: Приглашения зарегистрированных пользователей в одну заявку
   - name: Admin
     description: Администрирование компаний
   - name: Requests
@@ -423,6 +444,225 @@ paths:
           $ref: '#/components/responses/ValidationError'
         '500':
           $ref: '#/components/responses/InternalError'
+  /internal/v1/requests/{requestId}/invitations:
+    get:
+      operationId: listRequestInvitations
+      tags: [Invitations]
+      summary: Приглашения заявки
+      description: |
+        Возвращает все приглашения заявки в любом состоянии, новые сверху. Доступно
+        только владельцу активной компании заявки или её автору, сохраняющему активное
+        членство с ролью `CLIENT_REQUESTER` или `CLIENT_OWNER` в этой компании (тем же,
+        кто может создавать и отзывать приглашения). `CLIENT_ADMIN` без авторства и без
+        роли владельца, другой сотрудник и оператор получают `403 ACCESS_DENIED`;
+        посторонний не раскрывается — `404 NOT_FOUND`. Список включает исторические
+        `REJECTED`/`REVOKED`, чтобы интерфейс мог показать состояние и отозвать
+        `PENDING`/`ACCEPTED` приглашение после повторного открытия карточки.
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: Приглашения заявки
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequestInvitationList'
+        '401':
+          $ref: '#/components/responses/UnauthorizedError'
+        '403':
+          $ref: '#/components/responses/ForbiddenError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    post:
+      operationId: createRequestInvitation
+      tags: [Invitations]
+      summary: Пригласить зарегистрированного пользователя в заявку
+      description: |
+        Создаёт приглашение наблюдателя (`VIEWER`) в одну конкретную заявку по логину
+        зарегистрированного активного пользователя. Приглашение не создаёт членство в
+        компании и до принятия не открывает данные заявки.
+
+        Приглашать может владелец активной компании заявки либо её автор, сохраняющий
+        действующее право выступать от имени этой компании: активное членство с ролью
+        `CLIENT_REQUESTER` или `CLIENT_OWNER` в этой компании и активная роль из этого
+        членства. `CLIENT_ADMIN` без авторства и без роли владельца, а также автор,
+        у которого после смены ролей остался только `CLIENT_ADMIN`, права приглашать не
+        имеют. Логин сравнивается без учёта регистра, пробелы
+        по краям обрезаются. Повторное приглашение того же пользователя в эту же заявку,
+        пока предыдущее в состоянии `PENDING` или `ACCEPTED`, возвращает `409`; после
+        `REJECTED` или `REVOKED` создаётся новое приглашение.
+
+        В той же транзакции адресату создаётся уведомление `REQUEST_INVITED` с `invitationId`,
+        `requestNumber`, `companyName`, `invitedByName`, `accessRole` и `state` в `payload`.
+        Другие пользователи это уведомление не получают.
+
+        Ошибки:
+        - `403 ACCESS_DENIED` — нет права управлять приглашениями этой заявки (в том числе
+          `CLIENT_ADMIN` без авторства и без роли владельца, `CLIENT_REQUESTER` не автор,
+          операторская роль);
+        - `404 NOT_FOUND` — заявка не найдена или недоступна пользователю;
+        - `409 INVITATION_ALREADY_EXISTS` — у пользователя уже есть `PENDING` или `ACCEPTED`
+          приглашение в эту заявку;
+        - `422 VALIDATION_FAILED` — пустой логин (violation по полю `login`);
+        - `422 USER_NOT_FOUND` — активный зарегистрированный пользователь с таким логином
+          не найден (violation по полю `login`).
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateRequestInvitationPayload'
+      responses:
+        '201':
+          description: Приглашение создано; адресату отправлено уведомление
+          headers:
+            Location:
+              description: Адрес созданного приглашения
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequestInvitationView'
+        '401':
+          $ref: '#/components/responses/UnauthorizedError'
+        '403':
+          $ref: '#/components/responses/ForbiddenError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '409':
+          $ref: '#/components/responses/ConflictError'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /internal/v1/invitations/{invitationId}:
+    get:
+      operationId: getRequestInvitation
+      tags: [Invitations]
+      summary: Сведения о приглашении
+      description: |
+        Возвращает только сведения о самом приглашении, без карточки, этапов и истории
+        заявки. Доступно адресату в любом состоянии приглашения, а также владельцу или
+        уполномоченному автору заявки, пока он сохраняет право управлять приглашениями.
+        Остальным — `404 NOT_FOUND`. Прочтение приглашения не означает согласие и не
+        открывает данные заявки.
+      parameters:
+        - $ref: '#/components/parameters/InvitationId'
+      responses:
+        '200':
+          description: Сведения о приглашении
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequestInvitationView'
+        '401':
+          $ref: '#/components/responses/UnauthorizedError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /internal/v1/invitations/{invitationId}/accept:
+    post:
+      operationId: acceptRequestInvitation
+      tags: [Invitations]
+      summary: Принять приглашение в заявку
+      description: |
+        Принять приглашение может только его адресат; членство в компании и активная
+        роль не требуются. Переход `PENDING → ACCEPTED` фиксирует момент принятия. После
+        принятия адресат получает чтение клиентской версии указанной заявки, её этапов и
+        клиентской истории; остальные заявки компании и действия изменения по приглашению
+        недоступны. Чужому пользователю приглашение не раскрывается (`404 NOT_FOUND`).
+        Повторный ответ или ответ на отозванное/отклонённое приглашение — `409
+        INVITATION_NOT_PENDING`; актуальное состояние доступно через `GET` приглашения.
+        Принятие приглашения в удалённый черновик запрещено — `409 ILLEGAL_TRANSITION`;
+        приглашение остаётся `PENDING`.
+      parameters:
+        - $ref: '#/components/parameters/InvitationId'
+      responses:
+        '200':
+          description: Приглашение принято
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequestInvitationView'
+        '401':
+          $ref: '#/components/responses/UnauthorizedError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '409':
+          $ref: '#/components/responses/ConflictError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /internal/v1/invitations/{invitationId}/reject:
+    post:
+      operationId: rejectRequestInvitation
+      tags: [Invitations]
+      summary: Отклонить приглашение в заявку
+      description: |
+        Отклонить приглашение может только его адресат; членство в компании и активная
+        роль не требуются. Переход `PENDING → REJECTED`; доступ к заявке по этому
+        приглашению не возникает. Чужому пользователю приглашение не раскрывается
+        (`404 NOT_FOUND`). Повторный ответ или ответ на уже отозванное/отклонённое
+        приглашение — `409 INVITATION_NOT_PENDING`.
+      parameters:
+        - $ref: '#/components/parameters/InvitationId'
+      responses:
+        '200':
+          description: Приглашение отклонено
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequestInvitationView'
+        '401':
+          $ref: '#/components/responses/UnauthorizedError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '409':
+          $ref: '#/components/responses/ConflictError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /internal/v1/invitations/{invitationId}/revoke:
+    post:
+      operationId: revokeRequestInvitation
+      tags: [Invitations]
+      summary: Отозвать приглашение в заявку
+      description: |
+        Отзывает приглашение в состоянии `PENDING` или `ACCEPTED`; после принятия момент
+        принятия сохраняется в истории, а доступ по приглашению прекращается со следующего
+        запроса. Отзывать может только владелец активной компании заявки или её автор,
+        сохраняющий активное членство с ролью `CLIENT_REQUESTER` или `CLIENT_OWNER` в этой
+        компании (активная роль из этого членства). Доступ по другим
+        основаниям (членство, другая должность, другое принятое приглашение) сохраняется.
+
+        Ошибки:
+        - `403 ACCESS_DENIED` — приглашение известно пользователю (он адресат или видит
+          заявку по роли), но права управлять приглашениями нет;
+        - `404 NOT_FOUND` — приглашение не найдено или не раскрывается постороннему;
+        - `409 INVITATION_NOT_ACTIVE` — приглашение уже отклонено или отозвано.
+      parameters:
+        - $ref: '#/components/parameters/InvitationId'
+      responses:
+        '200':
+          description: Приглашение отозвано
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequestInvitationView'
+        '401':
+          $ref: '#/components/responses/UnauthorizedError'
+        '403':
+          $ref: '#/components/responses/ForbiddenError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '409':
+          $ref: '#/components/responses/ConflictError'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /internal/v1/admin/companies:
     get:
       operationId: listCompaniesForConfirmation
@@ -541,7 +781,16 @@ paths:
         Клиент видит только заявки своей компании. Менеджер — свои заявки и очередь
         нераспределённых (`status=DATA_CHECK`, `unassigned=true`, данные проверены).
         Координатор и руководитель B2B — все. Прочие исполнители — заявки, где у них есть
-        этап. Администратор списка не видит (`403`).
+        этап. Администратор списка не видит (`403`). Принятые приглашения добавляют
+        заявку в обычный список сверх этих прав, но не в очередь менеджера:
+        `unassigned=true` отбирает заявки только по прежним правилам роли (проверенные
+        данные, без менеджера), поэтому приглашение наблюдателя не добавляет туда заявку
+        в обход обязательных проверок.
+        Фильтр `managerId` применяется только к заявкам, где пользователь вправе видеть назначение
+        менеджера: к заявкам, доступным по операторской роли, но не к клиентской роли и не к
+        доступным только по приглашению. После отзыва членства без действующего принятого
+        приглашения список возвращает `403 MEMBERSHIP_REVOKED`; если принятое приглашение
+        осталось, возвращаются только заявки, принятые по нему.
       parameters:
         - $ref: '#/components/parameters/Page'
         - $ref: '#/components/parameters/Size'
@@ -587,7 +836,10 @@ paths:
       summary: Карточка заявки
       description: |
         Чужая заявка возвращает `404` (EC-16), попытка пишется в `audit_log`.
-        Клиентская версия не содержит исполнителей, внутренних сумм и служебных полей.
+        Клиентская версия не содержит исполнителей, внутренних сумм и служебных полей,
+        в том числе `segment`, `isGovCustomer`, `capex` и `constructionDays` (UI-08).
+        После отзыва членства без действующего принятого приглашения —
+        `403 MEMBERSHIP_REVOKED`; принятое приглашение оставляет чтение указанной заявки.
       parameters:
         - $ref: '#/components/parameters/RequestId'
       responses:
@@ -601,6 +853,8 @@ paths:
           $ref: '#/components/responses/UnauthorizedError'
         '404':
           $ref: '#/components/responses/NotFoundError'
+        '403':
+          $ref: '#/components/responses/ForbiddenError'
     patch:
       operationId: updateDraft
       tags: [Requests]
@@ -780,6 +1034,16 @@ paths:
       operationId: getRequestHistory
       tags: [Requests]
       summary: История действий по заявке
+      description: |
+        Для клиента и наблюдателя возвращаются только клиентские события (см. AuditEntry)
+        с полями `id`, `createdAt`, `action`, `fromStatus`, `toStatus`, `comment`.
+        `actorId` и `actorRole` присутствуют только у событий пользователя с клиентской
+        ролью; для событий сотрудников оператора эти поля отсутствуют. `details`,
+        `correlationId`, `companyId`, `requestId`,
+        `entityType`, `entityId` в клиентском ответе отсутствуют. Доступ по принятому
+        приглашению даёт клиентскую историю указанной заявки; до принятия, после отказа
+        и отзыва — `404 NOT_FOUND` (для бывшего сотрудника без действующего принятого
+        приглашения — `403 MEMBERSHIP_REVOKED`). Операторские роли видят полный набор полей.
       parameters:
         - $ref: '#/components/parameters/RequestId'
         - $ref: '#/components/parameters/Page'
@@ -795,6 +1059,8 @@ paths:
           $ref: '#/components/responses/UnauthorizedError'
         '404':
           $ref: '#/components/responses/NotFoundError'
+        '403':
+          $ref: '#/components/responses/ForbiddenError'
   /internal/v1/requests/{requestId}/commercial-terms:
     post:
       operationId: setCommercialTerms
@@ -1794,7 +2060,11 @@ paths:
         (docs/system/routing-rules.md, 6). В отличие от `stages` в карточке, план
         содержит и этапы, которые ещё не созданы: например, управленческое согласование
         второй волны до завершения первой. Клиенту служебные поля (`queueRole`,
-        `requiredByRules`) не отдаются. Доступ — по правам на заявку; чужая заявка — `404`.
+        `requiredByRules`) не отдаются. Доступ — по правам на заявку или по принятому
+        приглашению (тогда отдаётся клиентский план: названия и статусы этапов без
+        исполнителей, SLA и внутренних правил); до принятия, после отказа и отзыва —
+        `404 NOT_FOUND`; чужая заявка — `404`. После отзыва членства без действующего
+        принятого приглашения — `403 MEMBERSHIP_REVOKED`.
       parameters:
         - $ref: '#/components/parameters/RequestId'
       responses:
@@ -1808,6 +2078,8 @@ paths:
           $ref: '#/components/responses/UnauthorizedError'
         '404':
           $ref: '#/components/responses/NotFoundError'
+        '403':
+          $ref: '#/components/responses/ForbiddenError'
         '500':
           $ref: '#/components/responses/InternalError'
   /internal/v1/requests/{requestId}/from-rejected:
@@ -2717,6 +2989,13 @@ components:
       schema:
         type: string
         format: uuid
+    InvitationId:
+      name: invitationId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
     IdempotencyKey:
       name: Idempotency-Key
       in: header
@@ -3070,6 +3349,112 @@ components:
           minItems: 1
           items:
             $ref: '#/components/schemas/CompanyRole'
+    InvitationState:
+      type: string
+      description: |
+        Состояние приглашения в заявку. `PENDING` — ожидает ответа адресата, `ACCEPTED` —
+        принято и даёт чтение одной заявки, `REJECTED` — отклонено адресатом, `REVOKED` —
+        отозвано владельцем или уполномоченным автором до или после принятия.
+      enum: [PENDING, ACCEPTED, REJECTED, REVOKED]
+    InvitationAccessRole:
+      type: string
+      description: |
+        Право, которое даёт приглашение. `VIEWER` — только чтение клиентской версии
+        указанной заявки, её этапов и клиентской истории; это не роль компании.
+      enum: [VIEWER]
+    CreateRequestInvitationPayload:
+      type: object
+      description: |
+        Приглашение зарегистрированного активного пользователя по логину. Логин
+        сравнивается без учёта регистра, пробелы по краям обрезаются; пустой логин —
+        `422 VALIDATION_FAILED` с violation по полю `login`.
+      required: [login]
+      properties:
+        login:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: Логин приглашаемого пользователя
+          example: observer
+    RequestInvitationView:
+      type: object
+      description: |
+        Сведения о приглашении без данных заявки: ни до, ни после ответа здесь нет
+        карточки, этапов, истории, сумм и внутренних полей. `state` и моменты решения
+        позволяют показать актуальное состояние по уведомлению или старой ссылке.
+      required:
+        - id
+        - requestId
+        - requestNumber
+        - companyId
+        - companyName
+        - state
+        - accessRole
+        - invitedBy
+        - invitedByName
+        - inviteeId
+        - inviteeLogin
+        - inviteeName
+        - grantedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        requestId:
+          type: string
+          format: uuid
+          description: Идентификатор заявки; сам доступ к её данным приглашение не выдаёт
+        requestNumber:
+          type: string
+          example: REQ-2026-000123
+        companyId:
+          type: string
+          format: uuid
+        companyName:
+          type: string
+        state:
+          $ref: '#/components/schemas/InvitationState'
+        accessRole:
+          $ref: '#/components/schemas/InvitationAccessRole'
+        invitedBy:
+          type: string
+          format: uuid
+          description: Пользователь, создавший приглашение
+        invitedByName:
+          type: string
+          description: ФИО пригласившего для показа адресату
+        inviteeId:
+          type: string
+          format: uuid
+        inviteeLogin:
+          type: string
+        inviteeName:
+          type: string
+        grantedAt:
+          type: string
+          format: date-time
+          description: Момент создания приглашения
+        acceptedAt:
+          type: string
+          format: date-time
+          description: Момент принятия; сохраняется и после последующего отзыва
+        rejectedAt:
+          type: string
+          format: date-time
+          description: Момент отклонения адресатом
+        revokedAt:
+          type: string
+          format: date-time
+          description: Момент отзыва приглашения
+    RequestInvitationList:
+      type: object
+      description: Все приглашения одной заявки в любом состоянии, новые сверху.
+      required: [content]
+      properties:
+        content:
+          type: array
+          items:
+            $ref: '#/components/schemas/RequestInvitationView'
     CreateRequestPayload:
       type: object
       description: |
@@ -3222,8 +3607,10 @@ components:
           type: string
         segment:
           type: string
+          description: Не отдаётся клиенту; только оператор (UI-08)
         isGovCustomer:
           type: boolean
+          description: Не отдаётся клиенту; только оператор (UI-08)
         debtAmount:
           type: string
           description: Не отдаётся клиенту
@@ -3251,10 +3638,10 @@ components:
         capex:
           type: string
           example: '300000.00'
-          description: Затраты оператора при `techResult = WITH_CONSTRUCTION`
+          description: Затраты оператора при `techResult = WITH_CONSTRUCTION`; не отдаётся клиенту (UI-08)
         constructionDays:
           type: integer
-          description: Срок стройки в календарных днях при `techResult = WITH_CONSTRUCTION`
+          description: Срок стройки в календарных днях при `techResult = WITH_CONSTRUCTION`; не отдаётся клиенту (UI-08)
         contractNumber:
           type: string
         contractSentAt:
@@ -3302,6 +3689,14 @@ components:
           $ref: '#/components/schemas/PageInfo'
     AuditEntry:
       type: object
+      description: |
+        Запись истории. Для клиентской истории и истории наблюдателя заполняются только
+        `id`, `createdAt`, `action`, `fromStatus`, `toStatus` и `comment`. Поля `actorId`
+        и `actorRole` заполняются только для события пользователя с клиентской ролью;
+        для событий сотрудников оператора они отсутствуют. Служебные поля
+        `correlationId`, `companyId`, `requestId`, `entityType`,
+        `entityId` и `details` (включая правила маршрутизации `requiredByRules`) в клиентском ответе
+        отсутствуют. Полный набор полей доступен только ролям оператора.
       required: [id, action, createdAt]
       properties:
         id:
@@ -3315,8 +3710,14 @@ components:
         actorId:
           type: string
           format: uuid
+          description: |
+            В клиентской истории заполняется только у события пользователя с клиентской
+            ролью; для событий сотрудников оператора поле отсутствует.
         actorRole:
           $ref: '#/components/schemas/Role'
+          description: |
+            В клиентской истории заполняется только у события пользователя с клиентской
+            ролью; для событий сотрудников оператора поле отсутствует.
         companyId:
           type: string
           format: uuid
@@ -3801,6 +4202,7 @@ components:
         - COMPANY_CONFIRMED
         - COMPANY_REJECTED
         - EXPORT_READY
+        - REQUEST_INVITED
     NotificationView:
       type: object
       required: [id, eventType, createdAt]
@@ -3821,7 +4223,9 @@ components:
           type: object
           description: |
             Данные для подписи без запроса к серверу: `stageId`, `stageType`, `minutesLeft`,
-            `deadlineKind`, `companyId`, `exportId`, `status`, `reasonCode`
+            `deadlineKind`, `companyId`, `exportId`, `status`, `reasonCode`, а для
+            `REQUEST_INVITED` — `invitationId`, `requestNumber`, `companyName`,
+            `invitedByName`, `accessRole`, `state`
             (docs/system/notifications.md, 5).
           additionalProperties: true
         createdAt:

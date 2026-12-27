@@ -36,6 +36,11 @@ public final class ClientHistoryVisibility {
     private ClientHistoryVisibility() {
     }
 
+    /** Действия, которые клиент видит в истории заявки и в PDF-досье. */
+    public static Set<String> visibleActions() {
+        return VISIBLE_ACTIONS;
+    }
+
     public static boolean isVisible(AuditLog entry) {
         return entry != null && VISIBLE_ACTIONS.contains(entry.getAction());
     }
