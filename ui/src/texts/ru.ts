@@ -1005,6 +1005,7 @@ export const texts = {
   },
 
   menu: {
+    companyRequests: 'Заявки компании',
     archive: 'Архив',
     requests: 'Заявки',
     myRequests: 'Мои заявки',

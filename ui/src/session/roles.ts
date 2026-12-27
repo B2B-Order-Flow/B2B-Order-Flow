@@ -81,7 +81,7 @@ export function menuFor(role: Role | null): MenuItem[] {
     case 'CLIENT_ADMIN':
       return [
         { path: '/company', label: m.company },
-        { path: '/requests', label: texts.invitations.shared },
+        { path: '/requests', label: m.companyRequests },
       ];
     case 'SALES_MANAGER':
       return [{ path: '/requests', label: m.myRequests }, archive, { path: '/manager-queue', label: m.managerQueue }];
@@ -110,26 +110,27 @@ export function menuFor(role: Role | null): MenuItem[] {
         { path: '/queue', label: m.stageQueues },
       ];
     case 'ADMIN':
-      return [{ path: '/admin/companies', label: m.adminCompanies }];
+      return [
+        { path: '/admin/companies', label: m.adminCompanies },
+        { path: '/requests', label: texts.invitations.shared },
+      ];
   }
 }
 
 /** Кому открыт экран (§3.4). null в списке — гость. */
 export type RouteAccess = 'any' | readonly (Role | null)[];
 
-const NOT_ADMIN_OR_GUEST: readonly Role[] = ROLE_ORDER.filter((r) => r !== 'ADMIN');
-
 export const routeAccess = {
   companyNew: [null],
   company: COMPANY_ROLES,
   adminCompanies: ['ADMIN'],
-  requests: [...NOT_ADMIN_OR_GUEST, null],
+  requests: 'any',
   requestForm: CLIENT_CREATORS,
   archive: [...CLIENT_CREATORS, 'SALES_MANAGER', 'B2B_HEAD', 'COORDINATOR'],
   managerQueue: ['SALES_MANAGER', 'COORDINATOR'],
   queue: [...STAGE_EXECUTORS, 'COORDINATOR'],
   myTasks: STAGE_EXECUTORS,
-  notifications: [...NOT_ADMIN_OR_GUEST, null],
+  notifications: 'any',
 } satisfies Record<string, RouteAccess>;
 
 export function canAccess(access: RouteAccess, role: Role | null): boolean {

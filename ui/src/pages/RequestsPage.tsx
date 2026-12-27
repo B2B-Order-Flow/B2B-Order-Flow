@@ -49,6 +49,14 @@ export function RequestsPage() {
   const { activeRole, company } = session;
   const navigate = useNavigate();
   const client = isCompanyRole(activeRole);
+  const invitedOnly = activeRole === null || activeRole === 'ADMIN';
+  const title = invitedOnly
+    ? texts.invitations.shared
+    : activeRole === 'CLIENT_ADMIN'
+      ? texts.menu.companyRequests
+      : activeRole === 'SALES_MANAGER'
+        ? texts.menu.myRequests
+        : t.title;
   const [filter, setFilter] = useState<FilterKey>('all');
   const [page, setPage] = useState(0);
 
@@ -68,7 +76,7 @@ export function RequestsPage() {
 
   const canCreate = canCreateRequest(activeRole);
   const companyActive = company?.status === 'ACTIVE';
-  const filters: FilterKey[] = client ? ['all', 'inWork', 'action', 'done'] : ['all', 'inWork', 'done'];
+  const filters: FilterKey[] = canCreate ? ['all', 'inWork', 'action', 'done'] : ['all', 'inWork', 'done'];
 
   const createButton = canCreate ? (
     <Tooltip title={companyActive ? '' : texts.session.companyPending}>
@@ -132,7 +140,7 @@ export function RequestsPage() {
     <Page testId="requests-page">
       <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '16px' }}>
         <Box sx={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-          <PageTitle>{activeRole === 'SALES_MANAGER' ? texts.menu.myRequests : t.title}</PageTitle>
+          <PageTitle>{title}</PageTitle>
           {client && company ? (
             <Typography variant="body1" sx={{ color: c('text-muted') }}>
               {company.name}
@@ -173,25 +181,23 @@ export function RequestsPage() {
       {query.isPending ||
       (!query.isFetchedAfterMount && query.isFetching && data?.content.some((r) => isViewer(r, session))) ? (
         <LoadingState />
-      ) : activeRole === null && isApiError(query.error) && query.error.code === 'ACTIVE_ROLE_REQUIRED' ? (
+      ) : isApiError(query.error) &&
+        ((activeRole === null && query.error.code === 'ACTIVE_ROLE_REQUIRED') ||
+          (activeRole === 'ADMIN' && query.error.status === 403 && query.error.code === 'ACCESS_DENIED')) ? (
         <EmptyState text={texts.invitations.noRequests} />
       ) : query.isError ? (
         <ErrorState error={query.error} onRetry={() => void query.refetch()} />
       ) : data && data.content.length === 0 ? (
         <EmptyState
           text={
-            activeRole === null
-              ? texts.invitations.noRequests
-              : client && filter === 'all'
-                ? t.emptyClient
-                : t.emptyOperator
+            invitedOnly ? texts.invitations.noRequests : client && filter === 'all' ? t.emptyClient : t.emptyOperator
           }
           action={filter === 'all' ? createButton : undefined}
         />
       ) : data ? (
         <>
           <DataTable
-            label={t.title}
+            label={title}
             columns={columns}
             rows={data.content}
             rowKey={(r) => r.id}
