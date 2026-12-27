@@ -1,6 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, it, expect, vi } from 'vitest';
+import { queryKeys } from './api/endpoints';
 import type { CompanyRole, CompanyStatus, CompanyMemberView } from './api/types';
 import { sessionStore } from './session/storage';
 import { jsonResponse, mockApi, renderApp } from './test/utils';
@@ -42,8 +43,8 @@ function setup(role: CompanyRole, extra: Parameters<typeof mockApi>[0] = {}, sta
     ['GET ' + path]: list,
     ...extra,
   });
-  renderApp('/company');
-  return { user, list };
+  const { queryClient, router } = renderApp('/company');
+  return { user, list, queryClient, router };
 }
 describe('UI-04. Сотрудники компании', () => {
   it.each([
@@ -153,15 +154,43 @@ describe('UI-04. Сотрудники компании', () => {
           companies: [{ ...company, status: 'ACTIVE' }],
         }),
       );
-    const { user } = setup('CLIENT_ADMIN', {
+    const { user, queryClient, router } = setup('CLIENT_ADMIN', {
       'GET /me': me,
       ['DELETE ' + path + '/worker']: () => jsonResponse(403, { code: 'MEMBERSHIP_REVOKED' }),
     });
     await user.click(within(await screen.findByTestId('member-row-worker')).getByText(t.remove));
     await user.click(screen.getByTestId('member-submit'));
     await screen.findByTestId('company-new');
+    expect(router.state.location.pathname).toBe('/company/new');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    const toast = await screen.findByTestId('toast');
+    expect(toast).toHaveTextContent(texts.errors.MEMBERSHIP_REVOKED!);
+    await waitFor(() => expect(toast).toBeVisible());
+    expect(queryClient.getQueryData(queryKeys.members('c'))).toBeUndefined();
+    expect(queryClient.getQueryData(queryKeys.company('c'))).toBeUndefined();
+    expect(queryClient.getQueryData(queryKeys.me)).toMatchObject({ companies: [] });
     expect(screen.queryByTestId('company-members')).toBeNull();
     expect(screen.queryByText(t.removed)).toBeNull();
+  });
+  it('при ACCESS_DENIED и смене роли очищает данные администратора без сообщения об исключении', async () => {
+    const profile = { id: 'admin', login: 'maria', companies: [{ ...company, status: 'ACTIVE' }] };
+    const me = vi
+      .fn(() => jsonResponse(200, { ...profile, companyRoles: ['CLIENT_REQUESTER'] }))
+      .mockImplementationOnce(() => jsonResponse(200, { ...profile, companyRoles: ['CLIENT_ADMIN'] }));
+    const { user, queryClient, router } = setup('CLIENT_ADMIN', {
+      'GET /me': me,
+      'GET /requests': () => jsonResponse(200, { content: [], page: { totalElements: 0 } }),
+      ['DELETE ' + path + '/worker']: () => jsonResponse(403, { code: 'ACCESS_DENIED' }),
+    });
+    await user.click(within(await screen.findByTestId('member-row-worker')).getByText(t.remove));
+    queryClient.setQueryData(queryKeys.request('old'), { id: 'old' });
+    await user.click(screen.getByTestId('member-submit'));
+    await waitFor(() => expect(sessionStore.getActiveRole()).toBe('CLIENT_REQUESTER'));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/requests'));
+    expect(queryClient.getQueryData(queryKeys.members('c'))).toBeUndefined();
+    expect(queryClient.getQueryData(queryKeys.request('old'))).toBeUndefined();
+    expect(queryClient.getQueryData(queryKeys.me)).toMatchObject({ companyRoles: ['CLIENT_REQUESTER'] });
+    expect(screen.queryByText(texts.errors.MEMBERSHIP_REVOKED!)).toBeNull();
   });
 });
 describe('Повторная регистрация', () => {

@@ -12,9 +12,9 @@ export function AppProviders({ queryClient, children }: { queryClient: QueryClie
   return (
     <ColorModeProvider>
       <QueryClientProvider client={queryClient}>
-        <SessionProvider>
-          <NotifierProvider>{children}</NotifierProvider>
-        </SessionProvider>
+        <NotifierProvider>
+          <SessionProvider>{children}</SessionProvider>
+        </NotifierProvider>
       </QueryClientProvider>
     </ColorModeProvider>
   );

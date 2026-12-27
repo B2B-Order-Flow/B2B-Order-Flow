@@ -13,7 +13,7 @@ export interface ApiConfig {
   getToken: () => string | null;
   getActiveRole: () => Role | null;
   onUnauthorized: () => void;
-  onAccessDenied: () => void;
+  onAccessDenied: (error: ApiError) => void;
 }
 
 let config: ApiConfig = {
@@ -99,7 +99,7 @@ async function send(
       config.onUnauthorized();
     }
     if (error.status === 403 && (error.code === 'ACCESS_DENIED' || error.code === 'MEMBERSHIP_REVOKED'))
-      config.onAccessDenied();
+      config.onAccessDenied(error);
     throw error;
   }
   return response;
