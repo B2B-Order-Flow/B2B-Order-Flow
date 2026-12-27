@@ -11,6 +11,13 @@ from typing import Any, Iterator
 
 MINIMUM = {
     "access.spec.ts": 1,
+    "company-members.spec.ts": 1,
+    "request-invitations.spec.ts": 1,
+    "cancellation.spec.ts": 1,
+    "decisions.spec.ts": 5,
+    "lifecycle.spec.ts": 3,
+    "rework-sla.spec.ts": 1,
+    "self-approval.spec.ts": 1,
     "scenarios.spec.ts": 2,
     "sc01.spec.ts": 1,
     "sc02.spec.ts": 2,
@@ -48,23 +55,6 @@ def _iter_specs(suites: Any) -> tuple[Iterator[dict[str, Any]], bool]:
     return iter(found), malformed
 
 
-def _has_fixme(test: dict[str, Any], results: list[Any]) -> bool:
-    annotations = test.get("annotations", [])
-    if isinstance(annotations, list) and any(
-        isinstance(annotation, dict) and annotation.get("type") == "fixme" for annotation in annotations
-    ):
-        return True
-    return any(
-        isinstance(result, dict)
-        and isinstance(result.get("annotations"), list)
-        and any(
-            isinstance(annotation, dict) and annotation.get("type") == "fixme"
-            for annotation in result["annotations"]
-        )
-        for result in results
-    )
-
-
 def _failure_summary(runner_errors: int = 1) -> dict[str, Any]:
     return {
         "passed": 0,
@@ -83,7 +73,7 @@ def summarize(report: Any) -> dict[str, Any]:
         return _failure_summary()
 
     passed = Counter()
-    skipped_fixme = failed = 0
+    failed = 0
     specs, malformed = _iter_specs(report["suites"])
     if malformed:
         return _failure_summary(max(1, len(errors)))
@@ -107,20 +97,13 @@ def summarize(report: Any) -> dict[str, Any]:
                 and test.get("expectedStatus") == "passed"
             ):
                 passed[file_name] += 1
-            elif (
-                result_statuses == ["skipped"]
-                and test.get("status") == "skipped"
-                and file_name == "scenarios.spec.ts"
-                and _has_fixme(test, results)
-            ):
-                skipped_fixme += 1
             else:
                 failed += 1
 
     missing = sorted(name for name, count in MINIMUM.items() if passed[name] < count)
     return {
         "passed": sum(passed.values()),
-        "skipped_placeholders": skipped_fixme,
+        "skipped_placeholders": 0,
         "failed_or_unexpected": failed,
         "runner_errors": len(errors),
         "missing_or_incomplete": missing,

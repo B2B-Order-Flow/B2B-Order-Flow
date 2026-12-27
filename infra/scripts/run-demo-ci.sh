@@ -31,10 +31,21 @@ cleanup() {
 }
 trap cleanup EXIT
 start_demo ci "${HTTP_PORT:-18080}"
+"${compose[@]}" exec -T core-db sh -ec 'psql -v ON_ERROR_STOP=1 -U postgres -d "$POSTGRES_DB"' <<'SQL'
+-- EC-18. Отдельный сотрудник, роли штатных пользователей не меняются.
+with manager as (
+  insert into app_user (login, password_hash, full_name, email)
+  select 'qa.dual', password_hash, 'Тест двух ролей', 'qa.dual@demo.test'
+  from app_user where login = 'a.smirnova'
+  returning id
+)
+insert into operator_role (user_id, role)
+select id, role from manager cross join (values ('SALES_MANAGER'), ('FINANCE_CONTROLLER')) roles(role);
+SQL
 log_status=0
 
 set +e
-(cd tests/e2e && API_URL="http://127.0.0.1:$HTTP_PORT" DEMO_PASSWORD="$DEMO_PASSWORD" \
+(cd tests/e2e && DEMO_FRESH=1 API_URL="http://127.0.0.1:$HTTP_PORT" DEMO_PASSWORD="$DEMO_PASSWORD" \
   PLAYWRIGHT_HTML_OUTPUT_DIR="$work_dir/playwright-html" \
   node ./node_modules/@playwright/test/cli.js test --project=api --reporter=json --output="$work_dir/playwright-output") \
   >"$report_json" 2>"$report_stderr"

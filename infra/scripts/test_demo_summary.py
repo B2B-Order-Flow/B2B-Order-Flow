@@ -48,7 +48,7 @@ class DemoSummaryTests(unittest.TestCase):
         self.assertEqual(summary["missing_or_incomplete"], sorted(demo_summary.MINIMUM))
         self.assertEqual(summary["failed_or_unexpected"], 0)
 
-    def test_only_a_scenarios_fixme_skip_is_allowed(self):
+    def test_fixme_and_skip_both_fail(self):
         fixme = {"type": "fixme", "description": "private detail"}
         report = {
             "suites": [
@@ -56,6 +56,7 @@ class DemoSummaryTests(unittest.TestCase):
                     "specs": [
                         {
                             "file": "/repo/tests/api/scenarios.spec.ts",
+                            "title": "EC-17: удалённый сотрудник",
                             "tests": [api_test("skipped", "skipped", "skipped", [fixme])],
                         },
                         {
@@ -69,9 +70,21 @@ class DemoSummaryTests(unittest.TestCase):
             "errors": [],
         }
         summary = demo_summary.summarize(report)
-        self.assertEqual(summary["skipped_placeholders"], 1)
-        self.assertEqual(summary["failed_or_unexpected"], 1)
+        self.assertEqual(summary["skipped_placeholders"], 0)
+        self.assertEqual(summary["failed_or_unexpected"], 2)
         self.assertNotIn("private detail", json.dumps(summary))
+
+    def test_unrelated_fixme_and_missing_suite_fail(self):
+        report = report_for_minimum()
+        report["suites"] = [suite for suite in report["suites"]
+                            if not suite["specs"][0]["file"].endswith("/decisions.spec.ts")]
+        report["suites"].append({"specs": [{
+            "file": "scenarios.spec.ts", "title": "EC-03: долг",
+            "tests": [api_test("skipped", "skipped", "skipped", [{"type": "fixme"}])],
+        }]})
+        summary = demo_summary.summarize(report)
+        self.assertEqual(summary["failed_or_unexpected"], 1)
+        self.assertEqual(summary["missing_or_incomplete"], ["decisions.spec.ts"])
 
     def test_minimum_success_has_no_failures(self):
         summary = demo_summary.summarize(report_for_minimum())
