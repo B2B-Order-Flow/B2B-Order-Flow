@@ -564,10 +564,38 @@ export type NotificationEventType =
   | 'INTEGRATION_ERROR'
   | 'COMPANY_CONFIRMED'
   | 'COMPANY_REJECTED'
-  | 'EXPORT_READY';
+  | 'EXPORT_READY'
+  | 'REQUEST_INVITED';
+
+export type InvitationState = 'PENDING' | 'ACCEPTED' | 'REJECTED' | 'REVOKED';
+
+export interface RequestInvitation {
+  id: string;
+  requestId: string;
+  requestNumber: string;
+  companyId: string;
+  companyName: string;
+  state: InvitationState;
+  accessRole: 'VIEWER';
+  invitedBy: string;
+  invitedByName: string;
+  inviteeId: string;
+  inviteeName: string;
+  inviteeLogin: string;
+  grantedAt: string;
+  acceptedAt?: string;
+  rejectedAt?: string;
+  revokedAt?: string;
+}
 
 /** Данные для подписи уведомления (notifications.md, раздел 5). */
 export interface NotificationPayload {
+  invitationId?: string;
+  requestNumber?: string;
+  companyName?: string;
+  invitedByName?: string;
+  accessRole?: 'VIEWER';
+  state?: 'PENDING';
   stageId?: string;
   stageType?: StageType;
   minutesLeft?: number;

@@ -24,9 +24,9 @@ const t = texts.requestCard;
 
 // Обзор заявки (макет «UI-08 Карточка заявки (EC-10)»): плашка ошибки проверки, факты,
 // путь заявки, история и параметры. Клиенту — без внутренних данных (ui-requirements.md §6.8).
-export function RequestOverview({ request }: { request: RequestView }) {
+export function RequestOverview({ request, viewer = false }: { request: RequestView; viewer?: boolean }) {
   const { activeRole } = useSession();
-  const client = isCompanyRole(activeRole);
+  const client = viewer || isCompanyRole(activeRole);
   const level = request.commitmentLevel ?? 0;
 
   return (
@@ -54,13 +54,13 @@ export function RequestOverview({ request }: { request: RequestView }) {
         <Fact label={t.commitment} value={t.level(level)} sub={texts.commitmentLevel[level] ?? ''} />
       </Box>
 
-      <RequestSlaPanel request={request} />
+      {!viewer && <RequestSlaPanel request={request} />}
 
       <Columns>
         <RoutePanel request={request} client={client} />
         <Stack sx={{ flex: 1, gap: '24px', minWidth: 0 }}>
           <HistoryPanel request={request} />
-          <RevisionsPanel request={request} />
+          {!viewer && <RevisionsPanel request={request} />}
           <Panel gap={14}>
             <PanelTitle>{t.params}</PanelTitle>
             <KeyValueGrid

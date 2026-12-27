@@ -32,6 +32,7 @@ import type {
   StageReturnPayload,
   UpdateRequestDataPayload,
   RequestView,
+  RequestInvitation,
   RouteView,
   SlaView,
   StageDecisionPayload,
@@ -63,6 +64,21 @@ export const companiesApi = {
   reject: (companyId: string, body: CompanyDecisionRequest) =>
     api.post<CompanyView>(`/admin/companies/${companyId}/reject`, { body }),
 };
+
+export const invitationsApi = {
+  list: (requestId: string, signal: AbortSignal) =>
+    api.get<{ content: RequestInvitation[] }>(`/requests/${requestId}/invitations`, { signal }),
+  create: (requestId: string, login: string) =>
+    api.post<RequestInvitation>(`/requests/${requestId}/invitations`, {
+      body: { login },
+      idempotencyKey: newIdempotencyKey(),
+    }),
+  get: (id: string, signal: AbortSignal) => api.get<RequestInvitation>(`/invitations/${id}`, { signal }),
+  respond: (id: string, action: 'accept' | 'reject' | 'revoke') =>
+    api.post<RequestInvitation>(`/invitations/${id}/${action}`),
+};
+
+export const initialRequestList = { page: 0, size: 20, sort: 'createdAt,desc' } as const;
 
 export const requestsApi = {
   list: (query: RequestListQuery = {}) => api.get<Page<RequestView>>('/requests', { query: { ...query } }),
@@ -191,6 +207,8 @@ export const queryKeys = {
   companiesForConfirmation: (query: object) => ['admin', 'companies', query] as const,
   requests: (query: object) => ['requests', query] as const,
   requestsAll: ['requests'] as const,
+  invitation: (id: string) => ['invitation', id] as const,
+  invitations: (requestId: string) => ['request', requestId, 'invitations'] as const,
   request: (requestId: string) => ['request', requestId] as const,
   history: (requestId: string, query: object) => ['request', requestId, 'history', query] as const,
   stagesQueue: (query: object) => ['stages', 'queue', query] as const,

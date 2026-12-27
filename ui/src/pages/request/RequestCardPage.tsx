@@ -1,4 +1,8 @@
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect } from 'react';
+import { isApiError } from '../../api/errors';
+import { canInvite, isViewer } from '../../lib/invitations';
+import { InvitationPanel } from '../invitations/InvitationPanel';
 import { useParams } from 'react-router';
 import { queryKeys, requestsApi } from '../../api/endpoints';
 import type { RequestView, StageView } from '../../api/types';
@@ -24,14 +28,38 @@ const TECH_STAGES = new Set<StageView['type']>(['TECH_CHECK', 'RECHECK_TECH']);
 // остальные видят обзор (макеты «UI-08 Карточка заявки (EC-10)», «Коммерческие условия», «Результат проверки ТВ»).
 export function RequestCardPage() {
   const { requestId = '' } = useParams();
-  const { user, activeRole } = useSession();
+  const session = useSession();
+  const { user, activeRole } = session;
+  const cache = useQueryClient();
 
-  const query = useQuery({ queryKey: queryKeys.request(requestId), queryFn: () => requestsApi.get(requestId) });
+  const query = useQuery({
+    queryKey: queryKeys.request(requestId),
+    queryFn: () => requestsApi.get(requestId),
+    gcTime: 0,
+    refetchOnMount: (q) => (q.state.data && isViewer(q.state.data, session) ? 'always' : true),
+    refetchInterval: (q) => (q.state.data && isViewer(q.state.data, session) && !q.state.error ? 30_000 : false),
+    refetchOnWindowFocus: (q) => (q.state.data && isViewer(q.state.data, session) ? 'always' : false),
+  });
+  useEffect(() => {
+    if (isApiError(query.error) && [403, 404].includes(query.error.status)) {
+      cache.removeQueries({ queryKey: queryKeys.request(requestId), type: 'inactive' });
+      cache.removeQueries({ queryKey: queryKeys.requestsAll, type: 'inactive' });
+    }
+  }, [cache, requestId, query.error]);
 
   if (query.isPending) return <LoadingState />;
   if (query.isError) return <ErrorState error={query.error} onRetry={() => void query.refetch()} />;
 
   const request = query.data;
+  if (isViewer(request, session)) {
+    if (!query.isFetchedAfterMount && query.isFetching) return <LoadingState />;
+    return (
+      <Page gap={22} top={28} testId="request-card">
+        <RequestHeader request={request} viewer />
+        <RequestOverview request={request} viewer />
+      </Page>
+    );
+  }
   // Этап ищем в маршруте самой заявки: список «Моих задач» страничный, нужного этапа на странице может не быть
   const techStage =
     activeRole === 'TECH_SPECIALIST' && request.status === 'TECH_CHECK'
@@ -47,6 +75,7 @@ export function RequestCardPage() {
   return (
     <Page gap={22} top={28} testId="request-card">
       <RequestHeader request={request} />
+      {canInvite(request, session) && <InvitationPanel key={request.id} requestId={request.id} />}
       <WorkflowNotice request={request} />
       <CancellationPanel request={request} />
       {reworkMode ? (

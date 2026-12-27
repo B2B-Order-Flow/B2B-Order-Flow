@@ -34,11 +34,11 @@ const t = texts.requestCard;
 const TERMINAL = new Set(['CLOSED', 'REJECTED', 'CANCELLED', 'DRAFT']);
 
 // Шапка карточки: «Все заявки», номер и статус, адрес, сведения и действия активной роли.
-export function RequestHeader({ request }: { request: RequestView }) {
+export function RequestHeader({ request, viewer = false }: { request: RequestView; viewer?: boolean }) {
   const { user, activeRole } = useSession();
   const navigate = useNavigate();
   const archiveSearch: unknown = useLocation().state?.archiveSearch;
-  const client = isCompanyRole(activeRole);
+  const client = viewer || isCompanyRole(activeRole);
   const [assignOpen, setAssignOpen] = useState(false);
   const [offerOpen, setOfferOpen] = useState(false);
 
@@ -128,7 +128,13 @@ export function RequestHeader({ request }: { request: RequestView }) {
             maxWidth: '60%',
           }}
         >
-          {actions}
+          {viewer ? (
+            <Notice tone="info" testId="viewer-mode">
+              {texts.invitations.viewer}
+            </Notice>
+          ) : (
+            actions
+          )}
         </Box>
       </Box>
       {assignOpen ? <AssignManagerDialog request={request} onClose={() => setAssignOpen(false)} /> : null}
