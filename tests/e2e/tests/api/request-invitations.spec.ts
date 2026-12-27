@@ -10,6 +10,7 @@ test.describe('Приглашение наблюдателя через BFF', ()
 
   test('адресат без компании получает доступ к одной заявке только после принятия и до отзыва', async ({ request }) => {
     const owner = await login(request, 'a.sokolov');
+    const outsider = await login(request, 'owner.timeout');
     const ownerHeaders = { ...auth(owner.token), 'X-Active-Role': 'CLIENT_OWNER' };
     const loginName = `observer-${randomUUID()}`;
     const registered = await request.post(api('/auth/register'), {
@@ -47,7 +48,14 @@ test.describe('Приглашение наблюдателя через BFF', ()
     );
     const opened = await request.get(api(invitationPath), { headers: observerHeaders });
     expect(opened.status()).toBe(200);
-    expect(await opened.json()).toMatchObject({ state: 'PENDING', requestId: draft.id });
+    const invitationView = await opened.json();
+    expect(invitationView).toMatchObject({ state: 'PENDING', requestId: draft.id, accessRole: 'VIEWER' });
+    expect(invitationView).not.toHaveProperty('stages');
+    expect(invitationView).not.toHaveProperty('history');
+    expect(invitationView).not.toHaveProperty('amount');
+    expect(invitationView).not.toHaveProperty('internalComment');
+    expect((await request.get(api(invitationPath), { headers: auth(outsider.token) })).status()).toBe(404);
+    expect((await request.post(api(`${invitationPath}/accept`), { headers: auth(outsider.token) })).status()).toBe(404);
 
     const reads = [requestPath, `${requestPath}/route`, `${requestPath}/history`];
     for (const path of reads) {
@@ -61,6 +69,26 @@ test.describe('Приглашение наблюдателя через BFF', ()
       expect((await request.get(api(path), { headers: observerHeaders })).status()).toBe(200);
     }
     expect((await request.get(api(`/requests/${other.id}`), { headers: observerHeaders })).status()).toBe(404);
+    const pdf = await request.post(api('/exports/requests'), {
+      headers: observerHeaders,
+      data: { format: 'PDF', requestId: draft.id },
+    });
+    const card = await get<Record<string, unknown>>(request, observer.token, requestPath);
+    for (const field of ['managerId', 'debtAmount', 'crmManagerId', 'capex', 'segment']) {
+      expect(card).not.toHaveProperty(field);
+    }
+    const edit = await request.patch(api(requestPath), {
+      headers: observerHeaders,
+      data: { address: 'г. Екатеринбург, ул. Изменённая, 99', version: card.version },
+    });
+    for (const response of [pdf, edit]) {
+      expect(response.status()).toBe(422);
+      expect(await response.json()).toMatchObject({ code: 'ACTIVE_ROLE_REQUIRED' });
+    }
+    expect(await get(request, owner.token, requestPath)).toMatchObject({
+      address: card.address,
+      version: card.version,
+    });
 
     const list = await request.get(api(`${requestPath}/invitations`), { headers: ownerHeaders });
     expect(list.status()).toBe(200);

@@ -1,5 +1,5 @@
 import { expect, type APIRequestContext } from '@playwright/test';
-import { act, get, getRequest, stageOf, type Stage } from './api';
+import { act, createDraft, get, getRequest, login, stageOf, type Stage } from './api';
 
 export interface Route {
   routeVersion: number;
@@ -29,6 +29,50 @@ export async function decide(
   comment?: string,
 ) {
   await act(request, token, `/stages/${stage.id}/decision`, { version: stage.version, decision, comment });
+}
+
+export async function createLargeRequestAtManagement(request: APIRequestContext) {
+  const client = await login(request, 'i.pavlova');
+  const manager = await login(request, 'a.smirnova');
+  const tech = await login(request, 'p.orlov');
+  const procurement = await login(request, 'o.zaitseva');
+  const finance = await login(request, 's.belov');
+  const lawyer = await login(request, 'e.volkova');
+  const draft = await createDraft(request, client.token, {
+    address: 'Свердловская область, логистический центр Заря',
+    requestedSpeedMbps: 1000,
+    contactName: 'Ирина Павлова',
+    contractPreference: 'CLIENT_FORM',
+  });
+  const path = `/requests/${draft.id}`;
+  const card = () => getRequest(request, manager.token, draft.id);
+
+  const submitted = await act(request, client.token, `${path}/submit`, { version: draft.version });
+  const claimed = await act(request, manager.token, `${path}/claim`, { version: submitted.version });
+  const terms = await act(request, manager.token, `${path}/commercial-terms`, {
+    tariffType: 'INDIVIDUAL',
+    discountPercent: '10.00',
+    contractType: 'CLIENT_FORM',
+    version: claimed.version,
+  });
+  const techStage = await claim(request, tech.token, stageOf(terms, 'TECH_CHECK'));
+  await act(request, tech.token, `/stages/${techStage.id}/tech-result`, {
+    result: 'WITH_CONSTRUCTION',
+    capex: '1200000.00',
+    constructionDays: 30,
+    version: techStage.version,
+  });
+
+  for (const [type, token] of [
+    ['PROCUREMENT_APPROVAL', procurement.token],
+    ['FINANCE_APPROVAL', finance.token],
+    ['LEGAL_APPROVAL', lawyer.token],
+  ] as const) {
+    const pending = stageOf(await card(), type);
+    await decide(request, token, await claim(request, token, pending), 'APPROVE');
+  }
+
+  return { client, manager, path, draft, management: stageOf(await card(), 'MGMT_APPROVAL') };
 }
 
 export async function finishNonOffer(
