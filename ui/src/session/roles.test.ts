@@ -81,8 +81,11 @@ describe('главный экран и меню', () => {
     }
   });
 
-  it('администратор не видит заявки', () => {
-    expect(canAccess(routeAccess.requests, 'ADMIN')).toBe(false);
-    expect(menuFor('ADMIN').map((item) => item.path)).toEqual(['/admin/companies']);
+  it('администратор может перейти к приглашениям без доступа к созданию заявок и архиву', () => {
+    expect(canAccess(routeAccess.requests, 'ADMIN')).toBe(true);
+    expect(canAccess(routeAccess.notifications, 'ADMIN')).toBe(true);
+    expect(canAccess(routeAccess.archive, 'ADMIN')).toBe(false);
+    expect(canAccess(routeAccess.requestForm, 'ADMIN')).toBe(false);
+    expect(menuFor('ADMIN').map((item) => item.path)).toEqual(['/admin/companies', '/requests']);
   });
 });

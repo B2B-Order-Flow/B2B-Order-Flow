@@ -2,7 +2,8 @@ import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, it, expect, vi } from 'vitest';
 import { queryKeys } from './api/endpoints';
-import type { CompanyRole } from './api/types';
+import type { Role } from './api/types';
+import { isCompanyRole } from './session/roles';
 import { sessionStore } from './session/storage';
 import { jsonResponse, mockApi, renderApp } from './test/utils';
 import { texts } from './texts/ru';
@@ -38,7 +39,7 @@ const page = (content: unknown[]) => ({
   content,
   page: { number: 0, size: 20, totalElements: content.length, totalPages: 1 },
 });
-function setup(role: CompanyRole | null, extra: Parameters<typeof mockApi>[0] = {}, id = 'guest', cid = 'c') {
+function setup(role: Role | null, extra: Parameters<typeof mockApi>[0] = {}, id = 'guest', cid = 'c') {
   sessionStore.setToken('jwt', 28800);
   sessionStore.setActiveRole(role);
   return mockApi({
@@ -47,9 +48,9 @@ function setup(role: CompanyRole | null, extra: Parameters<typeof mockApi>[0] = 
         id,
         login: id,
         fullName: 'Анна',
-        operatorRoles: [],
-        companyRoles: role ? [role] : [],
-        companies: role ? [{ id: cid, status: 'ACTIVE', name: 'Вектор' }] : [],
+        operatorRoles: role && !isCompanyRole(role) ? [role] : [],
+        companyRoles: isCompanyRole(role) ? [role] : [],
+        companies: isCompanyRole(role) ? [{ id: cid, status: 'ACTIVE', name: 'Вектор' }] : [],
       }),
     'GET /notifications': () => jsonResponse(200, page([])),
     'GET /requests': () => jsonResponse(200, page([row])),
@@ -63,51 +64,86 @@ function setup(role: CompanyRole | null, extra: Parameters<typeof mockApi>[0] = 
 }
 
 describe('Приглашение в одну заявку', () => {
-  it('из уведомления без компании открывает только приглашение, после принятия обновляет список и открывает просмотр', async () => {
-    const user = userEvent.setup();
-    const read = vi.fn(() => jsonResponse(204));
-    const fetch = setup(null, {
-      'GET /notifications': () =>
-        jsonResponse(
-          200,
-          page([
-            {
-              id: 'n',
-              requestId: 'r',
-              payload: {
-                invitationId: 'i',
-                requestNumber: 'REQ-01',
-                companyName: 'Вектор',
-                invitedByName: 'Иван',
-                state: 'PENDING',
-                accessRole: 'VIEWER',
+  it.each([null, 'ADMIN', 'SALES_MANAGER'] as const)(
+    'роль %s из уведомления открывает только приглашение, после принятия получает просмотр',
+    async (role) => {
+      const user = userEvent.setup();
+      const read = vi.fn(() => jsonResponse(204));
+      const fetch = setup(role, {
+        'GET /notifications': () =>
+          jsonResponse(
+            200,
+            page([
+              {
+                id: 'n',
+                requestId: 'r',
+                payload: {
+                  invitationId: 'i',
+                  requestNumber: 'REQ-01',
+                  companyName: 'Вектор',
+                  invitedByName: 'Иван',
+                  state: 'PENDING',
+                  accessRole: 'VIEWER',
+                },
+                eventType: 'REQUEST_INVITED',
+                createdAt,
               },
-              eventType: 'REQUEST_INVITED',
-              createdAt,
-            },
-          ]),
-        ),
-      'POST /notifications/n/read': read,
-      'POST /invitations/i/accept': () => jsonResponse(200, { ...item, state: 'ACCEPTED' }),
-    });
-    renderApp('/notifications');
-    await user.click(within(await screen.findByTestId('notifications-row-n')).getByText(/REQ-01/));
-    const accept = await screen.findByText(t.accept);
-    expect(read).toHaveBeenCalledOnce();
-    expect(fetch.mock.calls.some(([url]) => String(url).includes('/requests'))).toBe(false);
-    expect(screen.queryByText(t.open)).toBeNull();
-    await user.click(accept);
-    await user.click(await screen.findByText(t.open));
+            ]),
+          ),
+        'POST /notifications/n/read': read,
+        'POST /invitations/i/accept': () => jsonResponse(200, { ...item, state: 'ACCEPTED' }),
+      });
+      renderApp('/notifications');
+      await user.click(within(await screen.findByTestId('notifications-row-n')).getByText(/REQ-01/));
+      const accept = await screen.findByText(t.accept);
+      expect(read).toHaveBeenCalledOnce();
+      expect(fetch.mock.calls.some(([url]) => String(url).includes('/requests'))).toBe(false);
+      expect(screen.queryByText(t.open)).toBeNull();
+      await user.click(accept);
+      await user.click(await screen.findByText(t.open));
+      await screen.findByTestId('viewer-mode');
+      expect(screen.getByTestId('request-card-history')).toBeInTheDocument();
+      expect(screen.getByTestId('request-card-route')).toBeInTheDocument();
+      expect(screen.queryByTestId('export-pdf')).toBeNull();
+      const paths = fetch.mock.calls.map(([url]) => new URL(String(url), 'http://localhost').pathname);
+      expect(paths).toContain('/api/v1/requests');
+      expect(paths).not.toContain('/api/v1/requests/r/invitations');
+      expect(paths).not.toContain('/api/v1/requests/r/revisions');
+      const response = fetch.mock.calls.find(([url]) => String(url).endsWith('/accept'));
+      expect(new Headers(response?.[1]?.headers).get('X-Active-Role')).toBe(role);
+    },
+  );
+  it('ADMIN без принятых приглашений видит пустой раздел', async () => {
+    setup('ADMIN', { 'GET /requests': () => jsonResponse(403, { code: 'ACCESS_DENIED', retryable: false }) });
+    renderApp('/requests');
+    await screen.findByText(t.noRequests);
+    expect(screen.queryByTestId('requests-table')).toBeNull();
+  });
+  it('ADMIN открывает из доступных заявок только клиентскую карточку', async () => {
+    setup('ADMIN');
+    renderApp('/requests');
+    const entry = await screen.findByTestId('requests-row-REQ-01');
+    expect(entry).toHaveTextContent(t.viewer);
+    await userEvent.click(entry);
     await screen.findByTestId('viewer-mode');
-    expect(screen.getByTestId('request-card-history')).toBeInTheDocument();
-    expect(screen.getByTestId('request-card-route')).toBeInTheDocument();
+    expect(screen.queryByTestId('invitations')).toBeNull();
+  });
+  it('CLIENT_ADMIN видит заявки компании без приглашения и отличает их от приглашённых', async () => {
+    setup('CLIENT_ADMIN', {
+      'GET /requests': () =>
+        jsonResponse(200, page([row, { ...row, id: 'other', companyId: 'other', number: 'REQ-02' }])),
+    });
+    renderApp('/requests');
+    const own = await screen.findByTestId('requests-row-REQ-01');
+    expect(within(screen.getByTestId('main-menu')).getByText(texts.menu.companyRequests)).toBeInTheDocument();
+    expect(own).not.toHaveTextContent(t.viewer);
+    expect(screen.getByTestId('requests-row-REQ-02')).toHaveTextContent(t.viewer);
+    expect(screen.queryByTestId('requests-filter-action')).toBeNull();
+    await userEvent.click(own);
+    await screen.findByTestId('request-card');
+    expect(screen.queryByTestId('viewer-mode')).toBeNull();
+    expect(screen.queryByTestId('invitations')).toBeNull();
     expect(screen.queryByTestId('export-pdf')).toBeNull();
-    const paths = fetch.mock.calls.map(([url]) => new URL(String(url), 'http://localhost').pathname);
-    expect(paths).toContain('/api/v1/requests');
-    expect(paths).not.toContain('/api/v1/requests/r/invitations');
-    expect(paths).not.toContain('/api/v1/requests/r/revisions');
-    const response = fetch.mock.calls.find(([url]) => String(url).endsWith('/accept'));
-    expect(new Headers(response?.[1]?.headers).has('X-Active-Role')).toBe(false);
   });
   it('после отказа не предлагает открыть карточку', async () => {
     setup(null, { 'POST /invitations/i/reject': () => jsonResponse(200, { ...item, state: 'REJECTED' }) });
