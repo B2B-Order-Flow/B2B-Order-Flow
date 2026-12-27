@@ -1,32 +1,7 @@
 import { expect, test } from '@playwright/test';
-import { act, createDraft, demoPassword, getRequest, login, stageOf } from '../../lib/api';
+import { act, auth, createDraft, demoPassword, get, getRequest, login, stageOf } from '../../lib/api';
+import { apiUrl } from '../../lib/env';
 import { claim } from '../../lib/workflow';
-
-// Заготовки оставшихся сквозных тестов из docs/qa/qa-strategy.md, раздел 3.
-// Реализованные маршруты SC-01, SC-02 и SC-03 проверяются в отдельных файлах.
-
-interface Scenario {
-  id: string;
-  title: string;
-  data: string; // организация или условие из сида
-}
-
-const scenarios: Scenario[] = [
-  { id: 'SC-00', title: 'Регистрация компании и подтверждение администратором', data: 'ООО «Вектор»' },
-  { id: 'SC-00 A1', title: 'Отказ в регистрации: ИНН не найден в справочнике', data: 'ООО «Фантом»' },
-  { id: 'SC-03 A1', title: 'Отклонение руководителем', data: 'АО «Агрохолдинг Заря»' },
-  { id: 'EC-03', title: 'Задолженность добавляет финансовое согласование', data: 'ООО «Северторг»' },
-  { id: 'EC-04', title: 'Стройка у стандартной заявки: CAPEX 300 000 и 800 000', data: 'заявка уровня SC-01' },
-  { id: 'EC-05', title: 'Отклонение одного из параллельных согласований', data: 'ООО «Логистик Плюс»' },
-  {
-    id: 'EC-07',
-    title: 'Нарушение SLA этапа: предупреждение, нарушение, эскалация',
-    data: 'сид с таймером, профиль DEMO',
-  },
-  { id: 'EC-17', title: 'Удалённый сотрудник теряет доступ', data: 'сид' },
-  { id: 'EC-18', title: 'Менеджер не согласует свою заявку', data: 'сид' },
-  { id: 'EC-20', title: 'Отказ клиента после начала работ', data: 'сид, заявка со стройкой' },
-];
 
 test.describe('EC-01 Проверка технической возможности', () => {
   test.skip(!demoPassword, 'Нужны стенд DEMO и переменная DEMO_PASSWORD');
@@ -50,7 +25,45 @@ test.describe('EC-01 Проверка технической возможнос�
       reasonCode: 'TECH_NO_NETWORK',
       version: stage.version,
     });
-    expect((await getRequest(request, client.token, req.id)).status).toBe('REJECTED');
+    const rejected = await get<{
+      id: string;
+      status: string;
+      version: number;
+      address: string;
+      contactName: string;
+    }>(request, client.token, `/requests/${req.id}`);
+    expect(rejected.status).toBe('REJECTED');
+
+    await test.step('Клиент создаёт новый черновик на основе отклонённой заявки', async () => {
+      const followUpResponse = await request.post(`${apiUrl}/api/v1/requests/${req.id}/from-rejected`, {
+        headers: auth(client.token),
+        data: { version: rejected.version },
+      });
+      expect(followUpResponse.status()).toBe(201);
+      const followUp = await followUpResponse.json();
+      expect(followUp).toMatchObject({
+        status: 'DRAFT',
+        parentRequestId: req.id,
+        address: rejected.address,
+        contactName: rejected.contactName,
+      });
+      expect(followUp.selectedOfferId).toBeTruthy();
+      expect((await getRequest(request, client.token, req.id)).status).toBe('REJECTED');
+
+      const outsider = await login(request, 'n.fedorova');
+      const forbidden = await request.post(`${apiUrl}/api/v1/requests/${req.id}/from-rejected`, {
+        headers: auth(outsider.token),
+        data: { version: rejected.version },
+      });
+      expect(forbidden.status()).toBe(404);
+
+      const duplicate = await request.post(`${apiUrl}/api/v1/requests/${followUp.id}/from-rejected`, {
+        headers: auth(client.token),
+        data: { version: followUp.version },
+      });
+      expect(duplicate.status()).toBe(409);
+      expect(await duplicate.json()).toMatchObject({ code: 'ILLEGAL_TRANSITION' });
+    });
   });
 });
 
@@ -68,12 +81,4 @@ test.describe('EC-10 Недоступная внешняя система', () =
       integrationError: true,
     });
   });
-});
-
-test.describe('Сквозные сценарии', () => {
-  for (const s of scenarios) {
-    test.fixme(`${s.id}: ${s.title} [${s.data}]`, async () => {
-      // TODO: реализовать проверку сценария через API
-    });
-  }
 });

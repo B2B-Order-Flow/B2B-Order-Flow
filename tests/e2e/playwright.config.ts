@@ -14,7 +14,7 @@ export default defineConfig({
     { name: 'mocks', testDir: './tests/mocks' },
     // Сценарий делает около 25 запросов, а submit ждёт опроса внешних систем: запас к стандартным 30 с
     { name: 'api', testDir: './tests/api', timeout: 60_000 },
-    // Прямые проверки открытых дефектов запускаем отдельно от стабильного API-набора.
+    // Ожидание реальных таймеров DEMO занимает несколько минут.
     { name: 'regression', testDir: './tests/regression', timeout: 240_000 },
   ],
 });
