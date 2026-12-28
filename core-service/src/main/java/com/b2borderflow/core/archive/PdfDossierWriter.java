@@ -136,13 +136,17 @@ public class PdfDossierWriter {
             writer.label("Адрес", request.getAddress());
             writer.label("Статус", request.getStatus().name());
             writer.label("Класс заявки", request.getRequestClass());
-            writer.label("Сегмент", request.getSegment() == null ? null : request.getSegment().name());
+            if (!clientView) {
+                writer.label("Сегмент", request.getSegment() == null ? null : request.getSegment().name());
+            }
             writer.label("Уровень обязательств", String.valueOf(request.getCommitmentLevel()));
             writer.label("Создана", date(request.getCreatedAt()));
             writer.label("Отправлена", date(request.getSubmittedAt()));
             writer.label("Закрыта", date(request.getClosedAt()));
             writer.label("Результат ТВ", request.getTechResult());
-            writer.label("CAPEX", money(request.getCapex()));
+            if (!clientView) {
+                writer.label("CAPEX", money(request.getCapex()));
+            }
             writer.label("Договор", request.getContractNumber());
             writer.label("Договор заключён", date(request.getContractConcludedAt()));
             writer.blank();
@@ -466,11 +470,16 @@ public class PdfDossierWriter {
             return PDRectangle.A4.getWidth();
         }
 
-        private static String sanitize(String value) {
+        private String sanitize(String value) {
             StringBuilder result = new StringBuilder(value.length());
-            for (int index = 0; index < value.length(); index++) {
-                char ch = value.charAt(index);
-                result.append(ch >= 32 && ch <= 0x04FF ? ch : '?');
+            for (int index = 0; index < value.length(); ) {
+                int codePoint = value.codePointAt(index);
+                index += Character.charCount(codePoint);
+                if (codePoint >= 32 && font.getCmapLookup().getGlyphId(codePoint) != 0) {
+                    result.appendCodePoint(codePoint);
+                } else {
+                    result.append('?');
+                }
             }
             return result.toString();
         }
