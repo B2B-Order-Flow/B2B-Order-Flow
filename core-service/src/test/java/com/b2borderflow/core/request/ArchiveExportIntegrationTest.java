@@ -617,6 +617,39 @@ class ArchiveExportIntegrationTest extends WeekThreeApiSupport {
         }
     }
 
+    @Test
+    void clientPdfHidesCapexAndSegmentWhileOperatorPdfKeepsThem() throws Exception {
+        Flow flow = bootstrapWithManager("LARGE");
+        jdbc.update("update request set segment = 'STRATEGIC', capex = 1200000.00 where id = ?",
+                flow.requestId());
+
+        String clientPdf = exportPdfText(flow.clientToken(), Role.CLIENT_OWNER, flow.requestId());
+        assertThat(clientPdf).contains("Досье заявки", "Основное");
+        assertThat(clientPdf).doesNotContain("CAPEX", "Сегмент", "STRATEGIC", "1200000.00");
+
+        String operatorPdf = exportPdfText(flow.managerToken(), Role.SALES_MANAGER, flow.requestId());
+        assertThat(operatorPdf).contains("Сегмент: STRATEGIC", "CAPEX: 1200000.00");
+    }
+
+    private String exportPdfText(String token, Role role, UUID requestId) throws Exception {
+        ApiResponse created = post("/internal/v1/exports/requests",
+                token, role,
+                Map.of("format", "PDF", "requestId", requestId.toString()));
+        assertStatus(created, 202);
+        UUID exportId = UUID.fromString((String) created.body().get("id"));
+        exportProcessor.processQueued();
+
+        ApiResponse ready = get("/internal/v1/exports/" + exportId, token, role);
+        assertStatus(ready, 200);
+        assertThat(ready.body().get("status")).isEqualTo("READY");
+        RawResponse file = download((String) ready.body().get("downloadUrl"), token, role);
+        assertThat(file.status()).isEqualTo(200);
+        assertThat(file.contentType()).contains("application/pdf");
+        try (PDDocument document = Loader.loadPDF(file.body())) {
+            return new PDFTextStripper().getText(document);
+        }
+    }
+
     private UUID insertClosedRequest(UUID companyId, String number, UUID createdBy,
                                      String segment, String closedDate) {
         UUID id = UUID.randomUUID();

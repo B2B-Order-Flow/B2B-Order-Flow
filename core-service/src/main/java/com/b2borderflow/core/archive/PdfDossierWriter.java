@@ -136,13 +136,17 @@ public class PdfDossierWriter {
             writer.label("Адрес", request.getAddress());
             writer.label("Статус", request.getStatus().name());
             writer.label("Класс заявки", request.getRequestClass());
-            writer.label("Сегмент", request.getSegment() == null ? null : request.getSegment().name());
+            if (!clientView) {
+                writer.label("Сегмент", request.getSegment() == null ? null : request.getSegment().name());
+            }
             writer.label("Уровень обязательств", String.valueOf(request.getCommitmentLevel()));
             writer.label("Создана", date(request.getCreatedAt()));
             writer.label("Отправлена", date(request.getSubmittedAt()));
             writer.label("Закрыта", date(request.getClosedAt()));
             writer.label("Результат ТВ", request.getTechResult());
-            writer.label("CAPEX", money(request.getCapex()));
+            if (!clientView) {
+                writer.label("CAPEX", money(request.getCapex()));
+            }
             writer.label("Договор", request.getContractNumber());
             writer.label("Договор заключён", date(request.getContractConcludedAt()));
             writer.blank();
