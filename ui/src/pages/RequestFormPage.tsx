@@ -21,6 +21,7 @@ import { ErrorState, LoadingState } from '../components/states';
 import { todayIso } from '../lib/format';
 import { isValidPhone } from '../lib/requisites';
 import { useSession } from '../session/SessionProvider';
+import { isViewer } from '../lib/invitations';
 import { texts } from '../texts/ru';
 import { c, radius, textStyles } from '../theme/tokens';
 
@@ -104,6 +105,7 @@ const timeFormat = new Intl.DateTimeFormat('ru-RU', { hour: '2-digit', minute: '
 // UI-07. Форма заявки (ui-requirements.md §6.7, макет «UI-07 Форма заявки»): новый черновик и правка.
 export function RequestFormPage() {
   const { requestId } = useParams();
+  const session = useSession();
   const query = useQuery({
     queryKey: queryKeys.request(requestId ?? ''),
     queryFn: () => requestsApi.get(requestId!),
@@ -113,7 +115,8 @@ export function RequestFormPage() {
   if (!requestId) return <RequestForm key="new" />;
   if (query.isPending) return <LoadingState />;
   if (query.isError) return <ErrorState error={query.error} onRetry={() => void query.refetch()} />;
-  if (query.data.status !== 'DRAFT') return <Navigate to={`/requests/${requestId}`} replace />;
+  if (query.data.status !== 'DRAFT' || isViewer(query.data, session))
+    return <Navigate to={`/requests/${requestId}`} replace />;
   return <RequestForm key={requestId} draft={query.data} />;
 }
 

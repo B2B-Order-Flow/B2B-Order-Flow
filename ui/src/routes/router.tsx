@@ -9,6 +9,7 @@ import { LoginPage } from '../pages/LoginPage';
 import { ManagerQueuePage } from '../pages/ManagerQueuePage';
 import { NotFoundPage } from '../pages/NotFoundPage';
 import { NotificationsPage } from '../pages/NotificationsPage';
+import { InvitationPage } from '../pages/invitations/InvitationPage';
 import { RegisterPage } from '../pages/RegisterPage';
 import { RequestCardPage } from '../pages/request/RequestCardPage';
 import { RequestFormPage } from '../pages/RequestFormPage';
@@ -125,6 +126,10 @@ export const routes: RouteObject[] = [
             <MyTasksPage />
           </RoleRoute>
         ),
+      },
+      {
+        path: 'invitations/:invitationId',
+        element: <InvitationPage />,
       },
       {
         path: 'notifications',

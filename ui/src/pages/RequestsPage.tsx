@@ -6,7 +6,7 @@ import Typography from '@mui/material/Typography';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { useNavigate } from 'react-router';
-import { queryKeys, requestsApi } from '../api/endpoints';
+import { initialRequestList, queryKeys, requestsApi } from '../api/endpoints';
 import type { RequestListQuery, RequestStatus, RequestView } from '../api/types';
 import { IntegrationErrorBadge, StatusBadge } from '../components/StatusBadge';
 import { Cell, DataTable, type Column } from '../components/ui/DataTable';
@@ -14,13 +14,14 @@ import { Page, PageTitle } from '../components/ui/Panel';
 import { EmptyState, ErrorState, LoadingState } from '../components/states';
 import { formatDate, formatSpeed } from '../lib/format';
 import { clientActionHint } from '../lib/requestView';
+import { isViewer } from '../lib/invitations';
+import { isApiError } from '../api/errors';
 import { canCreateRequest, isCompanyRole } from '../session/roles';
 import { useSession } from '../session/SessionProvider';
 import { texts } from '../texts/ru';
 import { c, radius, textStyles } from '../theme/tokens';
 
 const t = texts.requests;
-const PAGE_SIZE = 20;
 
 type FilterKey = 'all' | 'inWork' | 'action' | 'done';
 
@@ -44,27 +45,38 @@ const FILTER_STATUSES: Record<FilterKey, RequestStatus[] | undefined> = {
 
 // UI-05. Заявки (ui-requirements.md §6.5, макет «UI-05 Заявки»). Что попадает в список, решает ядро.
 export function RequestsPage() {
-  const { activeRole, company } = useSession();
+  const session = useSession();
+  const { activeRole, company } = session;
   const navigate = useNavigate();
   const client = isCompanyRole(activeRole);
+  const invitedOnly = activeRole === null || activeRole === 'ADMIN';
+  const title = invitedOnly
+    ? texts.invitations.shared
+    : activeRole === 'CLIENT_ADMIN'
+      ? texts.menu.companyRequests
+      : activeRole === 'SALES_MANAGER'
+        ? texts.menu.myRequests
+        : t.title;
   const [filter, setFilter] = useState<FilterKey>('all');
   const [page, setPage] = useState(0);
 
   const listQuery: RequestListQuery = {
+    ...initialRequestList,
     page,
-    size: PAGE_SIZE,
-    sort: 'createdAt,desc',
     status: FILTER_STATUSES[filter],
   };
   const query = useQuery({
     queryKey: queryKeys.requests(listQuery),
     queryFn: () => requestsApi.list(listQuery),
     placeholderData: keepPreviousData,
+    refetchOnMount: 'always',
+    refetchInterval: (q) => (q.state.data?.content.some((r) => isViewer(r, session)) ? 30_000 : false),
+    refetchOnWindowFocus: true,
   });
 
   const canCreate = canCreateRequest(activeRole);
   const companyActive = company?.status === 'ACTIVE';
-  const filters: FilterKey[] = client ? ['all', 'inWork', 'action', 'done'] : ['all', 'inWork', 'done'];
+  const filters: FilterKey[] = canCreate ? ['all', 'inWork', 'action', 'done'] : ['all', 'inWork', 'done'];
 
   const createButton = canCreate ? (
     <Tooltip title={companyActive ? '' : texts.session.companyPending}>
@@ -109,7 +121,7 @@ export function RequestsPage() {
       key: 'status',
       title: t.columns.status,
       width: client ? 300 : 260,
-      render: (r) => <StatusCell request={r} client={client} />,
+      render: (r) => <StatusCell request={r} client={client} viewer={isViewer(r, session)} />,
     },
     {
       key: 'submitted',
@@ -128,7 +140,7 @@ export function RequestsPage() {
     <Page testId="requests-page">
       <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '16px' }}>
         <Box sx={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-          <PageTitle>{activeRole === 'SALES_MANAGER' ? texts.menu.myRequests : t.title}</PageTitle>
+          <PageTitle>{title}</PageTitle>
           {client && company ? (
             <Typography variant="body1" sx={{ color: c('text-muted') }}>
               {company.name}
@@ -166,26 +178,37 @@ export function RequestsPage() {
         })}
       </Box>
 
-      {query.isPending ? (
+      {query.isPending ||
+      (!query.isFetchedAfterMount && query.isFetching && data?.content.some((r) => isViewer(r, session))) ? (
         <LoadingState />
+      ) : isApiError(query.error) &&
+        ((activeRole === null && query.error.code === 'ACTIVE_ROLE_REQUIRED') ||
+          (activeRole === 'ADMIN' && query.error.status === 403 && query.error.code === 'ACCESS_DENIED')) ? (
+        <EmptyState text={texts.invitations.noRequests} />
       ) : query.isError ? (
         <ErrorState error={query.error} onRetry={() => void query.refetch()} />
       ) : data && data.content.length === 0 ? (
         <EmptyState
-          text={client && filter === 'all' ? t.emptyClient : t.emptyOperator}
+          text={
+            invitedOnly ? texts.invitations.noRequests : client && filter === 'all' ? t.emptyClient : t.emptyOperator
+          }
           action={filter === 'all' ? createButton : undefined}
         />
       ) : data ? (
         <>
           <DataTable
-            label={t.title}
+            label={title}
             columns={columns}
             rows={data.content}
             rowKey={(r) => r.id}
             rowTestId={(r) => `requests-row-${r.number}`}
             testId="requests-table"
             onRowClick={(r) =>
-              void navigate(r.status === 'DRAFT' && canCreate ? `/requests/${r.id}/edit` : `/requests/${r.id}`)
+              void navigate(
+                r.status === 'DRAFT' && canCreate && !isViewer(r, session)
+                  ? `/requests/${r.id}/edit`
+                  : `/requests/${r.id}`,
+              )
             }
           />
           <Box sx={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
@@ -214,7 +237,16 @@ export function RequestsPage() {
   );
 }
 
-function StatusCell({ request, client }: { request: RequestView; client: boolean }) {
+function StatusCell({ request, client, viewer }: { request: RequestView; client: boolean; viewer: boolean }) {
+  if (viewer)
+    return (
+      <Box>
+        <StatusBadge status={request.status} />
+        <Typography variant="caption" component="div">
+          {texts.invitations.viewer}
+        </Typography>
+      </Box>
+    );
   const hint = client ? clientActionHint(request) : null;
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', gap: '6px', alignItems: 'flex-start' }}>

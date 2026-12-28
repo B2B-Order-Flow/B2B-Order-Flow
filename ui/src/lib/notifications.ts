@@ -17,6 +17,8 @@ export interface NotificationReader {
  * нет статуса, причины и комментария, поэтому подробности пользователь видит в карточке заявки.
  */
 export function notificationText(item: NotificationView, reader: NotificationReader): string {
+  if (item.eventType === 'REQUEST_INVITED')
+    return t.invited(item.payload?.requestNumber ?? item.requestNumber, item.payload?.companyName);
   const stageType = item.payload?.stageType;
   const minutesLeft = item.payload?.minutesLeft;
   const build = t.events[item.eventType];
@@ -51,6 +53,8 @@ export function canReadAll(unreadCount: number, items: NotificationView[] = []):
 
 /** Куда ведёт клик (notifications.md, разделы 4 и 4.6). */
 export function notificationTarget(item: NotificationView): string | null {
+  if (item.eventType === 'REQUEST_INVITED')
+    return item.payload?.invitationId ? '/invitations/' + encodeURIComponent(item.payload.invitationId) : null;
   if (item.eventType === 'EXPORT_READY')
     return item.payload?.exportId ? exportPagePath(item.payload.exportId, item.requestId) : null;
   if (item.requestId) return `/requests/${item.requestId}`;

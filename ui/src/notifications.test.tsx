@@ -108,13 +108,13 @@ describe('UI-14. Колокольчик', () => {
     await waitFor(() => expect(screen.queryByTestId('notifications-badge')).not.toBeInTheDocument());
   });
 
-  it('системному администратору колокольчик не показывается и запросов нет', async () => {
+  it('системный администратор видит колокольчик для получения приглашений', async () => {
     const { fetchMock } = api([], admin, 'ADMIN');
     renderApp('/admin/companies');
 
     expect(await screen.findByTestId('main-menu')).toBeInTheDocument();
-    expect(screen.queryByTestId('notifications-bell')).not.toBeInTheDocument();
-    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/notifications'))).toBe(false);
+    expect(await screen.findByTestId('notifications-bell')).toBeInTheDocument();
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/notifications'))).toBe(true);
   });
 
   it('если запрос счётчика упал, шапка работает, а счётчика нет', async () => {

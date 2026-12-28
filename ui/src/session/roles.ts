@@ -66,7 +66,10 @@ export function menuFor(role: Role | null): MenuItem[] {
   const archive = { path: '/archive', label: m.archive };
   switch (role) {
     case null:
-      return [{ path: '/company/new', label: m.companyNew }];
+      return [
+        { path: '/company/new', label: m.companyNew },
+        { path: '/requests', label: texts.invitations.shared },
+      ];
     case 'CLIENT_OWNER':
     case 'CLIENT_REQUESTER':
       return [
@@ -76,7 +79,10 @@ export function menuFor(role: Role | null): MenuItem[] {
         { path: '/company', label: m.company },
       ];
     case 'CLIENT_ADMIN':
-      return [{ path: '/company', label: m.company }];
+      return [
+        { path: '/company', label: m.company },
+        { path: '/requests', label: m.companyRequests },
+      ];
     case 'SALES_MANAGER':
       return [{ path: '/requests', label: m.myRequests }, archive, { path: '/manager-queue', label: m.managerQueue }];
     case 'TECH_SPECIALIST':
@@ -104,26 +110,27 @@ export function menuFor(role: Role | null): MenuItem[] {
         { path: '/queue', label: m.stageQueues },
       ];
     case 'ADMIN':
-      return [{ path: '/admin/companies', label: m.adminCompanies }];
+      return [
+        { path: '/admin/companies', label: m.adminCompanies },
+        { path: '/requests', label: texts.invitations.shared },
+      ];
   }
 }
 
 /** Кому открыт экран (§3.4). null в списке — гость. */
 export type RouteAccess = 'any' | readonly (Role | null)[];
 
-const NOT_ADMIN_OR_GUEST: readonly Role[] = ROLE_ORDER.filter((r) => r !== 'ADMIN');
-
 export const routeAccess = {
   companyNew: [null, 'CLIENT_OWNER'],
   company: COMPANY_ROLES,
   adminCompanies: ['ADMIN'],
-  requests: NOT_ADMIN_OR_GUEST.filter((r) => r !== 'CLIENT_ADMIN'),
+  requests: 'any',
   requestForm: CLIENT_CREATORS,
   archive: [...CLIENT_CREATORS, 'SALES_MANAGER', 'B2B_HEAD', 'COORDINATOR'],
   managerQueue: ['SALES_MANAGER', 'COORDINATOR'],
   queue: [...STAGE_EXECUTORS, 'COORDINATOR'],
   myTasks: STAGE_EXECUTORS,
-  notifications: NOT_ADMIN_OR_GUEST,
+  notifications: 'any',
 } satisfies Record<string, RouteAccess>;
 
 export function canAccess(access: RouteAccess, role: Role | null): boolean {
