@@ -470,11 +470,16 @@ public class PdfDossierWriter {
             return PDRectangle.A4.getWidth();
         }
 
-        private static String sanitize(String value) {
+        private String sanitize(String value) {
             StringBuilder result = new StringBuilder(value.length());
-            for (int index = 0; index < value.length(); index++) {
-                char ch = value.charAt(index);
-                result.append(ch >= 32 && ch <= 0x04FF ? ch : '?');
+            for (int index = 0; index < value.length(); ) {
+                int codePoint = value.codePointAt(index);
+                index += Character.charCount(codePoint);
+                if (codePoint >= 32 && font.getCmapLookup().getGlyphId(codePoint) != 0) {
+                    result.appendCodePoint(codePoint);
+                } else {
+                    result.append('?');
+                }
             }
             return result.toString();
         }

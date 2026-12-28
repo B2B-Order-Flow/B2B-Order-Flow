@@ -631,6 +631,28 @@ class ArchiveExportIntegrationTest extends WeekThreeApiSupport {
         assertThat(operatorPdf).contains("Сегмент: STRATEGIC", "CAPEX: 1200000.00");
     }
 
+    @Test
+    void pdfHistoryShowsStatusTransitionArrowForClientAndOperator() throws Exception {
+        Flow flow = bootstrapWithManager("LARGE");
+        UUID companyId = jdbc.queryForObject("select company_id from request where id = ?",
+                UUID.class, flow.requestId());
+        jdbc.update("""
+                insert into audit_log (action, entity_type, entity_id, request_id, company_id,
+                    from_status, to_status, actor_id)
+                values ('REQUEST_STATUS_CHANGED', 'REQUEST', ?, ?, ?,
+                    'WITH_MANAGER', 'TECH_CHECK', ?)
+                """, flow.requestId(), flow.requestId(), companyId, flow.managerId());
+
+        for (Map.Entry<String, Role> viewer : List.of(
+                Map.entry(flow.clientToken(), Role.CLIENT_OWNER),
+                Map.entry(flow.managerToken(), Role.SALES_MANAGER))) {
+            String text = exportPdfText(viewer.getKey(), viewer.getValue(), flow.requestId());
+            assertThat(text).contains("Досье заявки", "Основное");
+            assertThat(text.replaceAll("\\s+", " ")).contains("WITH_MANAGER → TECH_CHECK");
+            assertThat(text).doesNotContain("WITH_MANAGER ? TECH_CHECK");
+        }
+    }
+
     private String exportPdfText(String token, Role role, UUID requestId) throws Exception {
         ApiResponse created = post("/internal/v1/exports/requests",
                 token, role,
